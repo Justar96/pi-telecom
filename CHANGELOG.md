@@ -6,6 +6,8 @@ All notable changes to `@justar_96/pi-telecom`. The format follows
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-01
+
 ### Changed
 
 - **A task set with `status` is replaced by no prompt.** It gave way to a prompt of 10 words or
@@ -699,7 +701,8 @@ First release.
   presence repairs itself.
 - Prompt cache unaffected: 84.4 % hit rate with and without telecom on Claude Sonnet 5.5.
 
-[Unreleased]: https://github.com/Justar96/pi-telecom/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/Justar96/pi-telecom/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/Justar96/pi-telecom/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/Justar96/pi-telecom/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/Justar96/pi-telecom/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/Justar96/pi-telecom/compare/v0.8.0...v0.9.0
