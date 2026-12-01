@@ -290,7 +290,9 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 	 * still runs (`Claim.pid`: a background build outlives the run that started it, and an idle agent
 	 * has nothing else to renew with), and every claim of an agent that declared a wait on a
 	 * teammate that is at work (`atWork`; a freeze while it waits has no edits to renew a path claim). An unknown
-	 * liveness counts as alive. Never past `LOCK_BUSY_MAX_MS` since the claim.
+	 * liveness counts as alive. Never past `LOCK_BUSY_MAX_MS` since the claim. A busy agent's path
+	 * claims are not held: edits inside renew them, and of those that lapsed under a working agent
+	 * in real sessions, nine in ten were never claimed again.
 	 */
 	function holdClaims(me: Presence, now: number): void {
 		const frozen = (me.blockedOn ?? []).some((id) => rt.present.some((p) => p.id === id && atWork(p, now)));
@@ -624,7 +626,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			const now = Date.now();
 			const branch = readBranch(projectRoot);
 			// The task a restart would lose (`Runtime.persistTask`), with its age: the board shows how
-			// old it is, and a new direction from its human replaces it (`turns.ts`).
+			// old it is. One set on purpose stays until it is set again (`turns.ts`).
 			const stored = lineage.role === "child" ? undefined : rememberedTask(ctx, id);
 			const kept = handoff ? undefined : stored;
 			const task = handoff?.task ?? kept?.task;

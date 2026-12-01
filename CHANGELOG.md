@@ -6,6 +6,35 @@ All notable changes to `@justar_96/pi-telecom`. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **A task set with `status` is replaced by no prompt.** It gave way to a prompt of 10 words or
+  more once it was 30 minutes old. In real sessions every such replacement, from half an hour to
+  half a day after the status was set, was a human talking to a lead ("what is the progress?", a
+  pasted report), and that became the lead's task in every teammate's brief, the board, the log
+  and the session's name; short replies then replaced it freely. A status (and a `/telecom run`
+  task) now stays until the agent sets it again. A task taken from a prompt is replaced as before,
+  and a path claim made later still points to a task that may be stale.
+- A teammate's claims in one folder name it once on the board and in briefs
+  (`apps/admin/src/components/{a.ts,b.ts,c.ts}`). An agent claiming file by file repeated each
+  folder's path for every file. What is shown is a pattern for exactly those files. An agent's
+  own block shows its claims as it made them, which is what `release` takes.
+- A claim for several locks that takes some and waits in line for the rest says so once per
+  context, with the call that frees what it took. A job that needs them together otherwise holds
+  locks it cannot use yet, and whoever needs only those waits behind an idle holder.
+
+### Fixed
+
+- **A worktree can be claimed whole by its path.** `claim` with the absolute path of another
+  worktree of the repository was refused as a claim outside the repository that overlaps a
+  checkout. It is now that worktree (`. (in <worktree>)`), as a path inside it always was.
+- An agent waiting for a teammate is no longer woken, or told the teammate has stalled, while a
+  job that teammate claimed with `pid` still runs. The end of the run that started the job is not
+  the end of the work; the run that follows the job's exit wakes the waiter.
+- Releasing a `@lock` this agent no longer holds (lapsed, released on process exit, or already
+  released) is now a harmless no-op (`you do not hold @… — nothing to release`), instead of a
+  refusal listing unrelated path claims. Path releases that match nothing still fail.
+
 ## [0.9.2] - 2026-12-01
 
 ### Changed

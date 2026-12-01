@@ -153,3 +153,24 @@ test("status: a long status is kept whole on the board, shortened with a pointer
 	assert.match(huge.text, /^status set — peers see: (x ){100,}x?…?/);
 	assert.doesNotMatch(huge.text, /cut to/);
 });
+
+test("board and briefs: claims in one folder name it once, as a pattern that can be claimed as read", async () => {
+	const proj = makeProject("p-briefs-compact");
+	const a = await session(proj);
+	const b = await session(proj);
+	const c = await session(proj);
+	const files = ["apps/admin/src/components/a.ts", "apps/admin/src/components/b.ts", "apps/admin/src/components/c.ts"];
+	await b.tool({ action: "claim", paths: [...files, "crates/only-one", "crates/and-two", "apps/admin/src/odd,name.ts", "apps/admin/src/plain.ts"], message: "ui" });
+	const shown = "apps/admin/src/components/{a.ts,b.ts,c.ts}";
+	const board = (await a.tool({ action: "board" })).text;
+	assert.ok(board.includes(`claims: ${shown}, crates/only-one, crates/and-two, apps/admin/src/odd,name.ts, apps/admin/src/plain.ts — ui`), board);
+	assert.ok(((await a.prompt("start"))?.message?.content ?? "").includes(shown), "a brief shows it the same way");
+	// What is shown names exactly those files: claimed as read, it meets each of bravo's claims.
+	const refused = await c.tool({ action: "claim", paths: [shown] });
+	assert.equal(refused.isError, true);
+	for (const file of files) assert.ok(refused.text.includes(`"${file}"`), refused.text);
+	// An agent releases by the patterns it made, so its own block shows those.
+	const own = (await b.tool({ action: "board" })).text;
+	assert.ok(own.includes(`claims: ${files.join(", ")}, crates/only-one`), own);
+	assert.doesNotMatch(own, /\{a\.ts/);
+});

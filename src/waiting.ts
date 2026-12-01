@@ -238,6 +238,12 @@ export function createWaiting(rt: Runtime): Waiting {
 		rt.publish();
 	}
 
+	/** Does a job `peer` started still run (`Claim.pid`)? Then its work goes on though its run
+	 *  ended: it has neither finished nor stalled, as `lifecycle.ts` counts it too (`atWork`). */
+	function hasLiveJob(peer: Presence, now: number): boolean {
+		return peer.claims.some((c) => c.expiresAt > now && c.pid !== undefined);
+	}
+
 	function wakeDeclared(me: Presence, peers: readonly Presence[]): void {
 		const waits = me.blockedOn ?? [];
 		for (const id of [...seen.keys()]) if (!waits.includes(id)) seen.delete(id);
@@ -276,8 +282,10 @@ export function createWaiting(rt: Runtime): Waiting {
 			seen.set(id, now);
 			if (!before) continue;
 			// A run that ended with a message to this agent woke it already, with what it said.
+			// Nor is a run's end news while a job it started still runs: the teammate is woken when
+			// the job exits, and that run's end is the one worth waking for.
 			const heardInRun = before.busyFrom !== undefined && (lastHeard.get(id) ?? 0) >= before.busyFrom;
-			if (before.state === "busy" && now.state === "idle" && !heardInRun) {
+			if (before.state === "busy" && now.state === "idle" && !heardInRun && !hasLiveJob(peer, at)) {
 				news.push(`${now.callsign} finished its run${now.task ? ` (task: ${clip(now.task, TASK_SHOWN)})` : ""}`);
 				finished.push(id);
 			}
@@ -333,6 +341,8 @@ export function createWaiting(rt: Runtime): Waiting {
 			if (entry.told === key) return null;
 			return { key, text: `${peer.callsign} has not acted on a message it got ${ago(peer.unreadSince, now)}, while you wait for it: its session may be stuck (telecom is re-waking it)` };
 		}
+		// Idle while its job runs is not a stall: a nudge would only cost it a turn.
+		if (hasLiveJob(peer, now)) return null;
 		const idleFrom = Math.max(peer.stateSince ?? entry.since, entry.since);
 		if (now - idleFrom < STALE_WAIT_BEATS * rt.cfg.heartbeatMs) return null;
 		const key = `idle ${idleFrom}`;

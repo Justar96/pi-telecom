@@ -181,7 +181,7 @@ export class Runtime {
 	/** The sessions the last refresh found missing but still counts in `present`. */
 	private departing = new Set<string>();
 	briefState: BriefState | null = null;
-	/** The current task was set on purpose, so only a new direction from a prompt replaces it. */
+	/** The current task was set on purpose (`status`, a team task), so no prompt replaces it. */
 	taskExplicit = false;
 	/** The task last written to the session (`persistTask`), as `explicit\u0000task`. */
 	private taskPersisted = "";

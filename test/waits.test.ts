@@ -4,9 +4,10 @@
  * told once they stall.
  */
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { afterEach, type TestContext, test } from "node:test";
 import { openTransport, parseEnvelope, parsePresence, type Presence } from "../src/transport.ts";
-import { eventually, makeProject, type Session, session, sleep, stopSessions } from "./harness.ts";
+import { eventually, makeProject, type Session, session, sleep, stopSessions, withEnv } from "./harness.ts";
 
 afterEach(stopSessions);
 
@@ -223,4 +224,35 @@ test("cycles: told, with a wake-up, only once everyone on one has been idle five
 	time.jump(6 * 60_000);
 	await sleep(200);
 	assert.equal(stalls(a).length, 2);
+});
+
+test("waits: a teammate whose job still runs has neither finished nor stalled; once it exits, both are news again", async (t) => {
+	withEnv(t, "PI_TELECOM_HEARTBEAT_MS", "20");
+	const time = clock(t);
+	const proj = makeProject("p-waits-job");
+	const a = await session(proj);
+	const b = await session(proj);
+	const job = spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], { stdio: "ignore" });
+	t.after(() => job.kill("SIGKILL"));
+	await b.prompt("run the long gate");
+	await b.tool({ action: "claim", paths: ["@e2e"], pid: job.pid });
+	await a.tool({ action: "status", message: "waiting for bravo's gate", waitingFor: ["bravo"] });
+	await sleep(100);
+	const finished = () => a.sentOf("telecom-message").filter((m) => /bravo finished its run/.test(m.content));
+	const idle = () => a.sentOf("telecom-message").filter((m) => /bravo has been idle for/.test(m.content));
+	// The run that started the gate ends; the gate runs on.
+	await b.settle();
+	await sleep(150);
+	assert.equal(finished().length, 0, "the job is the work: its start is not its end");
+	time.jump(40 * 60_000);
+	await sleep(150);
+	assert.equal(idle().length, 0, "idle while its job runs is not a stall");
+	// The gate exits: bravo holds nothing more, and an idle bravo is a stall like any other.
+	job.kill("SIGKILL");
+	await eventually(() => assert.equal(published(b)?.claims.length, 0));
+	await eventually(() => assert.equal(idle().length, 1));
+	await b.prompt("read the gate's result");
+	await sleep(100);
+	await b.settle();
+	await eventually(() => assert.equal(finished().length, 1));
 });

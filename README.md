@@ -116,9 +116,8 @@ It publishes:
 - busy or idle, for how long, and which long tool call it is in (`bravo [busy · bash 14m]`);
 - its task: set with `status` or `/telecom run`, else the first line of its latest prompt (a
   one-word prompt, a short question or a short go-ahead such as "go ahead" or "commit and merge"
-  never replaces it, and a task set with `status` is replaced only by a prompt of 10 words or
-  more, and by no prompt in its first 30 minutes). It is kept in the session, so a restart
-  doesn't lose it;
+  never replaces it, and no prompt replaces a task set with `status` or `/telecom run`: the agent
+  sets it again when its work changes). It is kept in the session, so a restart doesn't lose it;
 - its checkout and git branch;
 - its claims and locks, its place in a lock's line, and whom it waits for;
 - how many asks it owes, and `unread` when a message it was sent started no model reply;
@@ -270,7 +269,9 @@ needs with `unblocks: true`, a lock it queued for is handed over by charlie, cha
 the agent clears it (`waitingFor: []`). Nothing guesses that a wait is over. A message from
 charlie that leaves the wait in place says so once, with the call to end it. A wait
 that closes a wait cycle is pointed out once per cycle. If charlie stays idle for 30 minutes or doesn't act on a
-message, the waiter is told once, with the call to nudge it.
+message, the waiter is told once, with the call to nudge it. While a job charlie claimed with
+`pid` still runs, the end of its run and its idleness are neither: the agent is woken by the run
+that follows the job.
 
 charlie's own `status` result, its board and its full brief say who waits on it. A lock handed
 over ends the taker's wait on its previous holder. A `status` without `waitingFor` keeps the

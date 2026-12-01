@@ -512,11 +512,12 @@ test("task: a restart keeps the task, its age and whether it was set on purpose;
 	await resumed.settle();
 	assert.equal(tasks(resumed).length, 1, "what the session file holds is not written to it again");
 	assert.doesNotMatch((await b.tool({ action: "log" })).text, /(task: holding @cargo[^\n]*\n[^]*){2}/, "a task restored is not a task set again");
-	// Days later a new direction from its human replaces it.
+	// Later a long prompt from its human does not replace it either; a claim then points to it.
 	const real = Date.now;
 	t.mock.method(Date, "now", () => real() + 31 * 60_000);
 	await resumed.prompt("drop that and port the importer to streaming reads so large files never sit in memory");
-	assert.match(recordOf(resumed)?.task ?? "", /^drop that and port the importer/);
+	assert.equal(recordOf(resumed)?.task, "holding @cargo for the epoch batch; bravo next");
+	assert.match((await resumed.tool({ action: "claim", paths: ["src/importer.ts"] })).text, /Peers still see your task as "holding @cargo for the epoch batch; bravo next"[^\n]*telecom\(\{ action: "status", message: "…" \}\)/);
 	// A fork copies its parent's entries: what the parent did is not what the fork was started for.
 	const fork = new Session(proj, { ran: true });
 	fork.entries.push(...entries);
@@ -805,7 +806,7 @@ test("ids: agents started together get distinct ids on the board, and those ids 
 	assert.equal(c.sentOf("telecom-message").length, 0);
 });
 
-test("status: a task set on purpose outlives short replies to the agent, and any prompt while it is recent; a new direction replaces it later", async (t) => {
+test("status: a task set on purpose outlives every prompt, however long and however much later; only a new status replaces it", async (t) => {
 	const proj = makeProject("p-sticky-task");
 	const a = await session(proj);
 	const taskOf = async () => (await a.tool({ action: "status" })).text;
@@ -824,8 +825,20 @@ test("status: a task set on purpose outlives short replies to the agent, and any
 	t.mock.method(Date, "now", () => real() + 31 * 60_000);
 	await a.prompt("yes B is good");
 	assert.match(await taskOf(), /reviewing bravo's api/, "a short reply keeps it however old it is");
-	await a.prompt("drop the review and port the importer to streaming reads so large files never sit in memory");
-	assert.match(await taskOf(), /port the importer to streaming reads/, "a new direction replaces a status that old");
+	// Hours later its human talks to it at length: that is still not the agent's account of its work.
+	t.mock.method(Date, "now", () => real() + 13 * 60 * 60_000);
+	await a.prompt("what progress is finished and what is improved and what are the remaining tasks for today");
+	assert.match(await taskOf(), /reviewing bravo's api/, "a long prompt never replaces a status");
+	// A short reply after it does not either: the status was never turned into a guess.
+	for (const reply of ["sign again", "token saved", "report work progression"]) await a.prompt(reply);
+	assert.match(await taskOf(), /reviewing bravo's api/);
+	await a.tool({ action: "status", message: "porting the importer to streaming reads" });
+	assert.match(await taskOf(), /porting the importer to streaming reads/, "the agent says when its work changes");
+	// A task taken from a prompt is still replaced by the next real prompt.
+	const b = await session(makeProject("p-sticky-task-inferred"));
+	await b.prompt("fix the flaky upload test");
+	await b.prompt("drop that and port the importer to streaming reads so large files never sit in memory");
+	assert.match((await b.tool({ action: "status" })).text, /port the importer to streaming reads/);
 });
 
 // ---------------------------------------------------------------- lanes: worktrees of one repository
@@ -1630,6 +1643,20 @@ test("status: a short go-ahead carries on the task; a short new task replaces it
 	assert.match(await taskOf(), /fix the flaky upload test/, "acknowledgements and wrap-up steps answer the agent");
 	await a.prompt("fix parser bug");
 	assert.match(await taskOf(), /fix parser bug/, "a short new task is still a new task");
+});
+
+test("claims: naming a worktree root itself claims that worktree, not an outside folder", async () => {
+	const proj = makeProject("p-claim-wt-root");
+	const wt = makeWorktree(proj, "wt-root", "lane-wt");
+	mkdirSync(join(wt, "src"), { recursive: true });
+	writeFileSync(join(wt, "src", "a.ts"), "a\n");
+	const a = await session(proj);
+	const b = await session(proj);
+	const claimed = await a.tool({ action: "claim", paths: [wt], message: "own worktree" });
+	assert.equal(claimed.isError, false, claimed.text);
+	assert.match(claimed.text, /^claimed \. \(in [^)]*wt-root\)/);
+	await b.read(join(wt, "src", "a.ts"));
+	assert.match((await b.edit(join(wt, "src", "a.ts"), "a", "b")).blocked ?? "", /inside alpha's claim "\. \(in [^)]*wt-root\)"/);
 });
 
 test("the footer is set only when its text changes", async () => {

@@ -594,7 +594,11 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		if (!HOME_RELATIVE.test(pattern.trim()) && isWithin(absolutePattern(pattern, me.projectRoot), me.projectRoot)) return { pattern };
 		// Resolved as the guard resolves the paths it checks: a symlink or `~` names the same files.
 		const path = canonicalPattern(pattern, me.projectRoot);
-		const place = rt.awareness.placeOf(path, me);
+		// A worktree named whole is that checkout. `placeOf` places a path by the folder it lies
+		// in, which for a worktree's own folder is whatever holds it: outside the repository, so
+		// the claim was refused as one over a checkout. Asked about a path inside it instead.
+		const whole = rt.awareness.placeOf(join(path, ".git"), me);
+		const place = whole?.checkout === path ? whole : rt.awareness.placeOf(path, me);
 		if (!place) return { pattern: outsidePattern(path) };
 		const rel = displayPath(path, place.checkout);
 		return place.checkout === me.projectRoot ? { pattern: rel } : { pattern: rel, checkout: place.checkout };
@@ -958,6 +962,15 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 			lines.push(`pid ${askedPid} is not running, so this is a normal claim: idle claims expire after ${ttl} min.`);
 		}
 		lines.push(...queuedText);
+		// A claim for several locks that found one held takes the others and waits in line for it.
+		// A job that needs them together then holds locks it cannot use, and whoever needs only
+		// those waits behind an idle holder: in real sessions over a third of such claims were
+		// undone by a release within minutes. Said once per context, like every how-it-works.
+		if (taken.length > 0 && line && line.queued.length > 0 && rt.firstTime("partial-locks")) {
+			lines.push(
+				`You hold ${taken.join(", ")} while you wait in line for ${line.queued.join(", ")}. If your job needs them together, free what you hold until then, so nobody waits behind a lock you cannot use yet: telecom({ action: "release", paths: ${listCall(taken)} }).`,
+			);
+		}
 		if (grantedPaths.length > 0) {
 			const stale = staleTaskHint(me, now);
 			if (stale) lines.push(stale);
@@ -984,6 +997,10 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		if (releasing.length === 0 && leaving.length === 0) {
 			// Nothing held is nothing to undo: a release "just in case" is harmless, not an error.
 			if (me.claims.length === 0) return ok("you hold no claims — nothing to release", { released: [] });
+			// Nor is a lock that is no longer this agent's: it lapsed, went with its process or was
+			// released before, and the agent only makes sure. Refused, it got a list of its other
+			// claims back, none of which a lock's name could have meant.
+			if (wanted.every(isResource)) return ok(`you do not hold ${wanted.join(", ")} — nothing to release`, { released: [] });
 			return fail(`none of those match your claims: ${me.claims.map((c) => c.pattern).join(", ")}`);
 		}
 		if (leaving.length > 0) {

@@ -43,6 +43,42 @@ const IDLE_SHOWN_AFTER_MS = 60_000;
 const WAITER_TASK_SHOWN = 60;
 
 /**
+ * Claim patterns as one list, those in one folder written once: `a/b/{x.ts,y.ts}`. An agent that
+ * claims file by file (one held 92 claims) repeats each folder's path for every file in it, and
+ * that was most of the largest boards. What is shown is itself a pattern for exactly those
+ * files, so a claim of it meets each of them. Only a teammate's claims: an agent releases its own
+ * by the patterns it made, so its own block shows those. Only folders two levels down or deeper
+ * (a short prefix saves nothing), and never a pattern with braces or a comma of its own.
+ */
+function compactPatterns(patterns: readonly string[]): string {
+	const groups = new Map<string, string[]>();
+	const order: Array<{ kind: "dir"; dir: string } | { kind: "raw"; pattern: string }> = [];
+	for (const pattern of patterns) {
+		const slash = pattern.lastIndexOf("/");
+		const dir = slash > 0 ? pattern.slice(0, slash) : "";
+		const base = slash > 0 ? pattern.slice(slash + 1) : pattern;
+		if (dir.includes("/") && base && !/[{},]/.test(pattern)) {
+			let list = groups.get(dir);
+			if (!list) {
+				list = [];
+				groups.set(dir, list);
+				order.push({ kind: "dir", dir });
+			}
+			list.push(base);
+		} else {
+			order.push({ kind: "raw", pattern });
+		}
+	}
+	return order
+		.map((item) => {
+			if (item.kind === "raw") return item.pattern;
+			const bases = groups.get(item.dir) ?? [];
+			return bases.length === 1 ? `${item.dir}/${bases[0]}` : `${item.dir}/{${bases.join(",")}}`;
+		})
+		.join(", ");
+}
+
+/**
  * A callsign, with the one its session had before it was renamed (`Presence.formerly`): what a
  * model read before the rename names this session by the old word, which another may hold now.
  */
@@ -200,11 +236,18 @@ function describePeer(
 		}
 		const groups = [...byNote].filter(([, list]) => list.length > 0);
 		const hidden = claims.length - groups.reduce((n, [, list]) => n + list.length, 0);
+		const listed = (patterns: readonly string[]): string => (opts.self ? patterns.join(", ") : compactPatterns(patterns));
 		const shownGroup = (list: ReadonlyArray<{ pattern: string; checkout?: string }>): string => {
 			const byCheckout = new Map<string, string[]>();
 			for (const c of list) byCheckout.set(c.checkout ?? "", [...(byCheckout.get(c.checkout ?? "") ?? []), c.pattern]);
 			return [...byCheckout]
-				.map(([checkout, patterns]) => (checkout ? (patterns.length === 1 ? claimShown({ pattern: patterns[0] as string, checkout }) : `in ${basename(checkout)}: ${patterns.join(", ")}`) : patterns.join(", ")))
+				.map(([checkout, patterns]) =>
+					checkout
+						? patterns.length === 1
+							? claimShown({ pattern: patterns[0] as string, checkout })
+							: `in ${basename(checkout)}: ${listed(patterns)}`
+						: listed(patterns),
+				)
 				.join(", ");
 		};
 		lines.push(

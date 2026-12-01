@@ -16,19 +16,11 @@ import type { Presence } from "./transport.ts";
 import { clip, plural } from "./util.ts";
 
 /**
- * A task the agent or its human set on purpose (`status`, a team task) is not replaced by a
- * prompt shorter than this: "continue", "yes B is good" or "both enabled" answer the agent, they
- * don't reassign it, and each replacement reaches every teammate's brief as news.
+ * While a task taken from a prompt stands, a prompt shorter than this that asks something or
+ * carries on (`CARRY_ON`) is not a new task: each replacement reaches every teammate's brief as
+ * news.
  */
 const NEW_DIRECTION_WORDS = 10;
-/**
- * A task set on purpose this recently is not replaced by a prompt of any length. An agent's
- * status often carries what the whole team works from (an order of work, who waits for what),
- * and its human's next long message, a follow-up or a correction, typos included, replaced it in
- * every teammate's brief minutes later. The agent sets its status again when its work changes;
- * past this long without one, a long prompt is the better account of what it does.
- */
-const EXPLICIT_TASK_HOLD_MS = 30 * 60_000;
 /**
  * How a short prompt that carries on the standing task starts: an acknowledgement ("go ahead",
  * "yes B is good", "lgtm") or a wrap-up step of the same work ("commit and merge", "push it").
@@ -38,14 +30,22 @@ const EXPLICIT_TASK_HOLD_MS = 30 * 60_000;
 const CARRY_ON = /^(?:ok(?:ay)?|k|yes|yeah|yep|yup|ya|sure|go|continue|proceed|carry|keep|do it|please|sounds|lgtm|looks good|thanks?|thx|ty|great|good|nice|cool|perfect|agreed?|approved?|right|fine|alright|correct|exactly|commit|push|merge|ship|retry|try again|again)\b/i;
 
 export function registerTurns(rt: Runtime, inbound: Inbound): void {
-	/** A prompt becomes the task unless it only answers or asks the agent something: one word
-	 *  ("continue", "yes"), a short follow-up while a task set on purpose stands (any prompt, while
-	 *  that task is recent: `EXPLICIT_TASK_HOLD_MS`), or, while any task stands, a short question
-	 *  ("you tested ?") or a short go-ahead (`CARRY_ON`). */
+	/**
+	 * A prompt becomes the task only while no task set on purpose stands (`status`, a team task).
+	 * Such a task is the agent's own account of its work, often what the whole team works from
+	 * (an order of work, who waits for what); a prompt is a guess at it. Every time a prompt
+	 * replaced one in real sessions, half an hour to half a day after it was set, it was the
+	 * human talking to a lead ("what is the progress?", a pasted report), and that became the
+	 * lead's task in every teammate's brief. The agent sets its status again when its work
+	 * changes; a path claim long after points to a task that may be stale (`staleTaskHint`).
+	 * Otherwise a prompt is the task unless it only answers or asks the agent something: one word
+	 * ("continue", "yes"), or, while a task stands, a short question ("you tested ?") or a short
+	 * go-ahead (`CARRY_ON`).
+	 */
 	function taskFromPrompt(me: Presence, prompt: string): void {
+		if (rt.taskExplicit && me.task) return;
 		const words = prompt.trim().split(/\s+/).length;
-		const recent = me.task !== undefined && Date.now() - (me.taskAt ?? 0) < EXPLICIT_TASK_HOLD_MS;
-		if (words < 2 || (rt.taskExplicit && (recent || words < NEW_DIRECTION_WORDS))) return;
+		if (words < 2) return;
 		const first = taskLine(prompt).trim();
 		if (me.task && words < NEW_DIRECTION_WORDS && (first.endsWith("?") || CARRY_ON.test(first))) return;
 		rt.setTask(me, first, false);

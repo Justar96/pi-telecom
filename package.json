@@ -44,6 +44,7 @@
 		"typecheck": "tsc --noEmit -p tsconfig.json",
 		"test": "node scripts/test.mjs",
 		"e2e": "node scripts/e2e-rpc.mjs",
+		"audit": "node scripts/audit-sessions.mjs",
 		"e2e:live": "node scripts/e2e-live.mjs",
 		"e2e:cache": "node scripts/e2e-cache.mjs",
 		"e2e:matrix": "node scripts/e2e-matrix.mjs",

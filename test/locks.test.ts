@@ -530,6 +530,16 @@ test("release with nothing held is a harmless no-op; releasing a lock you only w
 	assert.match(left.text, /left the queue for @cargo/);
 	assert.deepEqual(left.details.leftQueue, ["@cargo"]);
 	assert.match((await a.tool({ action: "board" })).text, /@cargo — you$/m);
+	// A lock that is no longer this agent's (it lapsed, or went with its process) is nothing to
+	// undo either, whatever else the agent holds; a path that matches no claim is still a mistake.
+	await b.tool({ action: "claim", paths: ["src/b.ts"] });
+	const gone = await b.tool({ action: "release", paths: ["@Cargo", "@bench"] });
+	assert.ok(!gone.isError, gone.text);
+	assert.equal(gone.text, "you do not hold @cargo, @bench — nothing to release");
+	assert.deepEqual(gone.details.released, []);
+	const wrong = await b.tool({ action: "release", paths: ["src/other.ts"] });
+	assert.equal(wrong.isError, true);
+	assert.match(wrong.text, /none of those match your claims: src\/b\.ts/);
 });
 
 test("/reload keeps a place in line and the declared waits", async () => {
@@ -882,6 +892,23 @@ test("briefs: a new declared wait and a place in line for your lock are news; no
 	await d.tool({ action: "claim", paths: ["@cargo"], queue: true });
 	await b.command("name bravo2"); // a new callsign asks for a full brief
 	assert.match((await b.prompt("carry on with the release"))?.message?.content ?? "", /Your locks others wait for: @cargo \(queue: delta\)/);
+});
+
+test("multi-lock claim with queueing warns when it takes a free lock while queued for another", async () => {
+	const proj = makeProject("p-lock-partial-warn");
+	const a = await session(proj);
+	const b = await session(proj);
+	await a.tool({ action: "claim", paths: ["@lane"], message: "gate" });
+	const res = await b.tool({ action: "claim", paths: ["@lane", "@runtime"], message: "need both" });
+	assert.equal(res.isError, false, res.text);
+	assert.match(res.text, /claimed @runtime/);
+	assert.match(res.text, /queued for @lane/);
+	assert.match(res.text, /You hold @runtime while you wait in line for @lane\. [^\n]*telecom\(\{ action: "release", paths: \["@runtime"\] \}\)/);
+	// Said once per context: the next such claim says only what happened.
+	await b.tool({ action: "release" });
+	const again = await b.tool({ action: "claim", paths: ["@lane", "@runtime"] });
+	assert.match(again.text, /queued for @lane/);
+	assert.doesNotMatch(again.text, /You hold @runtime while you wait/);
 });
 
 test("tool schema: queue and waitingFor are typed parameters, and a queued claim's structuredContent equals its details", async () => {
