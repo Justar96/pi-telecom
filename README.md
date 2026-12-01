@@ -218,6 +218,9 @@ teammate wherever they work, and two claims there that overlap conflict. A claim
 checkout of the repository is refused, and so is one through a folder whose real name holds glob
 syntax (`notes [old]`), which a claim would read as a pattern.
 
+A session holds at most 128 claims. A claim past that is refused, with the advice to release what
+is finished or to claim a folder in place of its files.
+
 A claim ends when it is released, when its session ends, or after 2 hours with no edit inside it
 (`PI_TELECOM_CLAIM_TTL_MIN`). The owner is told what expired, and peers it held back are told the
 paths are free. While its owner waits on a teammate who is still at work, a claim doesn't lapse
@@ -245,7 +248,8 @@ telecom({ action: "claim", paths: ["@cargo"], message: "release build" })
 
 A lock matches no file and is shared by every worktree. If it is held, the claim waits in line
 for it: the result names the holder, since when and its state, and says the lock isn't the
-agent's yet (`queue: false` refuses instead). The holder can claim its lock again whoever waits.
+agent's yet (`queue: false` refuses instead, and then takes several locks together or none: one
+free lock of two is left free). The holder can claim its lock again whoever waits.
 When the lock frees (released, holder left, or expired), the first in line gets it and is woken:
 `📡 @cargo is yours now (charlie released it)`. Two agents taking a free lock at once settle on
 the earlier claim; the other goes back to the front of the line and is told.
@@ -300,7 +304,8 @@ because the changes meet at the merge:
 
 - a file both changed in their own copies: one notice to this agent, a ⚠ note on the peer's edit;
 - an edit to this checkout's copy of a file claimed in another worktree: a ⚠ note, and the owner
-  is told (at most every 10 minutes per file).
+  is told (both at most every 10 minutes per file). If the owner has also changed its copy, the
+  one note says so.
 
 An edit that reaches into another checkout's files (an absolute path, or a worktree nested in
 the main checkout) counts as an edit there. A submodule is its own repository, and a folder

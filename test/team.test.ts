@@ -884,12 +884,20 @@ test("lanes: a claim made in another worktree is advisory — noted, the owner t
 	await eventually(() => assert.equal(a.sentOf("telecom-claim").length, 1));
 	assert.match(a.sentOf("telecom-claim")[0]?.content ?? "", /bravo changed a path you claimed, in another checkout\*\*\n\nbravo edited src\/y\.ts in worktree/);
 	const again = await b.edit("src/y.ts", "Y", "YY");
-	assert.doesNotMatch(again.note ?? "", /has been told/);
+	assert.equal(again.note, undefined, "the agent is told as often as the owner: once, not on every edit of the file");
 	await sleep(150);
 	assert.equal(a.sentOf("telecom-claim").length, 1, "the owner is told once, not on every edit");
 	const claim = await b.tool({ action: "claim", paths: ["src/y.ts"] });
 	assert.ok(!claim.isError, claim.text);
 	assert.match(claim.text, /Note: "src\/y\.ts" overlaps alpha's claim "src\/\*\*" .* both claims stand/);
+	// A wide claim over several of a teammate's claims in one checkout names them in one clause:
+	// one clause each, with its note and the checkout, was most of a 3,000-character result.
+	for (const n of [1, 2, 3, 4, 5, 6]) await a.tool({ action: "claim", paths: [`lib/f${n}.ts`], message: `part ${n} of the parser work` });
+	const wide = await b.tool({ action: "claim", paths: ["lib/**"] });
+	assert.ok(!wide.isError, wide.text);
+	assert.match(wide.text, /Note: "lib\/\*\*" overlaps 6 of alpha's claims in the main checkout \([^)]*\): "lib\/f1\.ts", "lib\/f2\.ts", "lib\/f3\.ts", "lib\/f4\.ts" and 2 more\. Your checkouts are separate/);
+	assert.doesNotMatch(wide.text, /part \d of the parser work/);
+	assert.equal(wide.details.laneOverlaps, 6);
 });
 
 test("lanes: agents started in the main checkout but working in worktrees of their own are told apart by where they edit", async () => {
@@ -918,8 +926,10 @@ test("lanes: agents started in the main checkout but working in worktrees of the
 	await b.read(join(wtB, "src", "x.ts"));
 	const lane = await b.edit(join(wtB, "src", "x.ts"), "x", "B");
 	assert.equal(lane.blocked, undefined, "another worktree is never held back");
-	assert.match(lane.note ?? "", /inside alpha's claim "src\/x\.ts" \(parser\).* in worktree .*wa\b/);
-	assert.match(lane.note ?? "", /alpha edited its copy .* in worktree .*wa\b/);
+	// One note for the claim and for alpha's own change to its copy: one teammate, one file, one call.
+	assert.match(lane.note ?? "", /inside alpha's claim "src\/x\.ts" \(parser\), held since [^,]+, in worktree [^,]*wa, and alpha edited its copy [^.]+\. Your checkout is separate/);
+	assert.equal((lane.note ?? "").match(/⚠ telecom/g)?.length, 1, lane.note);
+	assert.equal((await b.edit(join(wtB, "src", "x.ts"), "B", "BB")).note, undefined, "neither is said again on the next edit");
 	await eventually(() => assert.equal(a.sentOf("telecom-claim").length, 1));
 	// charlie reaches into the worktree alpha works in: one copy, so the claim binds.
 	await c.read(join(wtA, "src", "x.ts"));

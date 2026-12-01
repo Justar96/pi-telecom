@@ -224,7 +224,7 @@ export class Awareness {
 	 * stale here, so this never blocks; it notes, once per peer and file, that the two changes
 	 * will meet when the branches merge.
 	 */
-	checkLanes(path: string, peers: readonly Presence[], self: Presence): Verdict {
+	checkLanes(path: string, peers: readonly Presence[], self: Presence, said: readonly string[] = []): Verdict {
 		// Lanes are told apart by where the files lie, not where the agents started: two agents
 		// started in one checkout may each work in a worktree of their own.
 		const mine = this.placeOf(path, self);
@@ -234,17 +234,11 @@ export class Awareness {
 		let first: string | null = null;
 		for (const peer of peers) {
 			if (peer.id === self.id || !sameRepo(peer, self)) continue;
-			let hit: { op: "edit" | "write"; at: number; checkout: string } | undefined;
-			for (const r of peer.recent) {
-				const theirs = this.placeOf(r.path, peer);
-				// The very same file (one checkout): the stale check covers it.
-				if (theirs && theirs.checkout !== mine.checkout && theirs.rel === mine.rel) {
-					hit = { op: r.op, at: r.at, checkout: theirs.checkout };
-					break;
-				}
-			}
 			const key = pairKey(peer.id, path);
-			if (!hit || this.laneNoted.has(key)) continue;
+			// `said`: the claim note of this same call names this peer's copy already (`laneClaim`).
+			if (this.laneNoted.has(key) || said.includes(key)) continue;
+			const hit = this.laneHit(mine, peer);
+			if (!hit) continue;
 			keys.push(key);
 			first ??= peer.callsign;
 			lines.push(`${peer.callsign} ${hit.op === "write" ? "rewrote" : "edited"} its copy ${ago(hit.at)}, in ${laneName(laneIn(hit.checkout, peer))}`);
@@ -255,6 +249,16 @@ export class Awareness {
 			note: `⚠ telecom: ${displayPath(path, mine.checkout)} — ${lines.join("; ")}. Your checkouts are separate, so this went through, but the two changes meet when the branches merge. If they may conflict, agree on one owner: telecom({ action: "send", to: "${first}", message: "…" }).`,
 			laneNotes: keys,
 		};
+	}
+
+	/** `peer`'s latest change to its own copy, in another checkout, of the file at `mine`. */
+	private laneHit(mine: Place, peer: Presence): { op: "edit" | "write"; at: number; checkout: string } | undefined {
+		for (const r of peer.recent) {
+			const theirs = this.placeOf(r.path, peer);
+			// The very same file (one checkout): the stale check covers it.
+			if (theirs && theirs.checkout !== mine.checkout && theirs.rel === mine.rel) return { op: r.op, at: r.at, checkout: theirs.checkout };
+		}
+		return undefined;
 	}
 
 	/** The latest peer change to `path`, from pushed events or from live peers' records. */
@@ -419,25 +423,37 @@ export class Awareness {
 				};
 			}
 		}
-		const advisory = lane ? this.laneClaim(path, lane.peer, lane.claim, lane.what, now) : null;
+		const advisory = lane && mine ? this.laneClaim(path, mine, lane.peer, lane.claim, lane.what, now) : null;
 		if (!unenforced) return advisory ?? { action: "allow" };
 		return {
 			action: "warn",
 			note: advisory ? `${unenforced}\n${advisory.note}` : unenforced,
 			...(advisory?.contested ? { contested: advisory.contested } : {}),
+			...(advisory?.laneNotes ? { laneNotes: advisory.laneNotes } : {}),
 		};
 	}
 
-	/** A claim from another checkout: advisory. The owner is told (by the caller, on success). */
-	private laneClaim(path: string, peer: Presence, claim: Claim, what: string, now: number): Verdict & { action: "warn" } {
-		const warnedAt = this.contested.get(pairKey(peer.id, path));
-		const tell = warnedAt === undefined || now - warnedAt >= CONTEST_WINDOW_MS;
+	/**
+	 * A claim from another checkout: advisory. The owner is told (by the caller, on success), and
+	 * the agent is told as often as the owner: once per file and contest window. Told on every
+	 * edit, an agent making several changes to one file read the same paragraph each time. When
+	 * the owner has also changed its copy, the one note says so (and spends that lane note): the
+	 * two notes named one teammate, one file and one call.
+	 */
+	private laneClaim(path: string, mine: Place, peer: Presence, claim: Claim, what: string, now: number): (Verdict & { action: "warn" }) | null {
+		const key = pairKey(peer.id, path);
+		const warnedAt = this.contested.get(key);
+		if (warnedAt !== undefined && now - warnedAt < CONTEST_WINDOW_MS) return null;
+		const where = claim.checkout ?? workingCheckout(peer, this.places);
+		const hit = this.laneNoted.has(key) ? undefined : this.laneHit(mine, peer);
+		const copy = hit
+			? `, and ${peer.callsign} ${hit.op === "write" ? "rewrote" : "edited"} its copy ${ago(hit.at)}${hit.checkout === where ? "" : ` in ${laneName(laneIn(hit.checkout, peer))}`}`
+			: "";
 		return {
 			action: "warn",
-			note: `⚠ telecom: ${what}, in ${laneName(laneIn(claim.checkout ?? workingCheckout(peer, this.places), peer))}. Your checkout is separate, so this went through, but the two changes meet when the branches merge${
-				tell ? ` — ${peer.callsign} has been told` : ""
-			}. If they may conflict, agree on one owner: telecom({ action: "send", to: "${peer.callsign}", message: "…" }).`,
-			...(tell ? { contested: { owner: peer, claim, lane: true } } : {}),
+			note: `⚠ telecom: ${what}, in ${laneName(laneIn(where, peer))}${copy}. Your checkout is separate, so this went through, but the two changes meet when the branches merge — ${peer.callsign} has been told. If they may conflict, agree on one owner: telecom({ action: "send", to: "${peer.callsign}", message: "…" }).`,
+			contested: { owner: peer, claim, lane: true },
+			...(hit ? { laneNotes: [key] } : {}),
 		};
 	}
 }

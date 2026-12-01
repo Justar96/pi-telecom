@@ -30,7 +30,7 @@ import { callsignsOf, holdsOf, lineFor } from "./locks.ts";
 import { displayPath, isWithin, laneIn, laneName, workingCheckout } from "./project.ts";
 import { OFF_TEXT, type Runtime } from "./runtime.ts";
 import { deliveryReport, fail, ok, TOOL_SPEC, type ToolAction, type ToolParams, type ToolResult } from "./tool.ts";
-import { BLOCKED_CAP, type Claim, type Envelope, GROUP_CAP, jobRuns, type Presence, QUEUED_CAP, readStartTicks, type Transport } from "./transport.ts";
+import { BLOCKED_CAP, type Claim, CLAIMS_CAP, type Envelope, GROUP_CAP, jobRuns, type Presence, QUEUED_CAP, readStartTicks, type Transport } from "./transport.ts";
 import { ago, clip, setBounded, withoutSelfName } from "./util.ts";
 import type { Waiting } from "./waiting.ts";
 
@@ -53,6 +53,8 @@ const CLAIM_RETRY_WINDOW_MS = 10 * 60_000;
 const TASK_STALE_MS = 3 * 60_000;
 /** Worktrees remembered as explained (`everywhereHint`): an agent works in a handful. */
 const SCOPES_EXPLAINED_CAP = 32;
+/** A teammate's claims in another checkout that one claimed pattern overlaps, named in its result. */
+const LANE_OVERLAPS_SHOWN = 4;
 
 /** One `telecom` tool call, with the session state it acts on already checked present. */
 interface ActionCall {
@@ -81,6 +83,43 @@ interface Conflict {
 	/** The checkout the owner's claim names, if it names one. */
 	theirsIn?: string;
 	what: string;
+}
+
+/** A peer's claim in another checkout that one of this agent's overlaps: a note, not a conflict. */
+interface LaneOverlap {
+	/** This agent's claim, as shown. */
+	mine: string;
+	owner: string;
+	/** The peer's claim, as shown, and relative to its checkout. */
+	theirs: string;
+	relative: string;
+	note?: string;
+	/** Where the peer's claim binds: "worktree /x/feature". */
+	lane: string;
+}
+
+/**
+ * Lane overlaps as a claim's result tells them. A wide claim ("e2e/**") overlaps every claim a
+ * teammate holds under it in one worktree: told one by one, each with its note and the worktree's
+ * path, they were most of a 3,000-character result. Several in one worktree are one clause.
+ */
+function laneOverlapText(overlaps: readonly LaneOverlap[]): string {
+	const groups = new Map<string, LaneOverlap[]>();
+	for (const o of overlaps) {
+		const key = `${o.mine}\u0000${o.owner}\u0000${o.lane}`;
+		groups.set(key, [...(groups.get(key) ?? []), o]);
+	}
+	return [...groups.values()]
+		.map((group) => {
+			const [first] = group;
+			if (!first) return "";
+			if (group.length === 1) return `"${first.mine}" overlaps ${first.owner}'s claim "${first.theirs}"${first.note ? ` (${first.note})` : ""} in ${first.lane}`;
+			const named = group.slice(0, LANE_OVERLAPS_SHOWN).map((o) => `"${o.relative}"`);
+			const more = group.length - named.length;
+			return `"${first.mine}" overlaps ${group.length} of ${first.owner}'s claims in ${first.lane}: ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+		})
+		.filter(Boolean)
+		.join("; ");
 }
 
 /** `params.paths`, trimmed, without blanks. */
@@ -497,9 +536,9 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		me: Presence,
 		patterns: readonly Scoped[],
 		now: number,
-	): { conflicts: Conflict[]; lanes: string[] } {
+	): { conflicts: Conflict[]; lanes: LaneOverlap[] } {
 		const conflicts: Conflict[] = [];
-		const lanes: string[] = [];
+		const lanes: LaneOverlap[] = [];
 		const peers = rt.readPeers();
 		const family = lineOf(me, peers);
 		const mineIn = rt.awareness.checkoutsOf(me);
@@ -526,8 +565,16 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 					// A whole worktree claimed in another checkout is that copy, not repository paths.
 					const wholeCopy = (c: Scoped) => c.checkout !== undefined && coversCheckout(c.pattern, c.checkout);
 					if (!shared && (wholeCopy(theirs) || wholeCopy(mine))) continue;
-					if (!shared) lanes.push(`${what} in ${laneName(laneIn(theirs.checkout ?? workingCheckout(peer), peer))}`);
-					else conflicts.push({ mine: mine.pattern, scoped: mine.checkout !== undefined, relative, owner: peer, theirs: theirs.pattern, ...(theirs.checkout ? { theirsIn: theirs.checkout } : {}), what });
+					if (!shared) {
+						lanes.push({
+							mine: claimShown(mine),
+							owner: peer.callsign,
+							theirs: claimShown(theirs),
+							relative: pattern,
+							...(theirs.note ? { note: theirs.note } : {}),
+							lane: laneName(laneIn(theirs.checkout ?? workingCheckout(peer), peer)),
+						});
+					} else conflicts.push({ mine: mine.pattern, scoped: mine.checkout !== undefined, relative, owner: peer, theirs: theirs.pattern, ...(theirs.checkout ? { theirsIn: theirs.checkout } : {}), what });
 				}
 			}
 		}
@@ -753,13 +800,27 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		// A held path does not cost the free ones: models that got an all-or-nothing refusal
 		// tended to drop the whole claim and edit unclaimed.
 		const held = new Set(conflicts.map((c) => c.mine));
-		const grantedPaths = paths.filter((p) => !held.has(p));
-		const grantedLocks = locks.filter((l) => !lockHeld.has(l));
+		const holds = (pattern: string): boolean => me.claims.some((c) => c.pattern === pattern && c.expiresAt > now);
 		const busyLocks = locks.filter((l) => lockHeld.has(l));
+		// Without a line to stand in, several locks are taken together or not at all: an agent that
+		// asks for a lane and its runtime wants both, and each time it got one of two it released it
+		// seconds later, having held up whoever claimed it meanwhile. A lock it holds is renewed.
+		const freeLocks = locks.filter((l) => !lockHeld.has(l));
+		const leftFree = params.queue === false && busyLocks.length > 0 ? freeLocks.filter((l) => !holds(l)) : [];
+		// A record carries `CLAIMS_CAP` claims: one made past it would bind nobody (`transport.ts`).
+		// Locks first, since a path that does not fit can be claimed as part of a folder.
+		const others = me.claims.filter((c) => !patterns.includes(c.pattern)).length;
+		let room = CLAIMS_CAP - others;
+		const fits = (): boolean => room-- > 0;
+		const wantedLocks = freeLocks.filter((l) => !leftFree.includes(l));
+		const grantedLocks = wantedLocks.filter(fits);
+		const wantedPaths = paths.filter((p) => !held.has(p));
+		const grantedPaths = wantedPaths.filter(fits);
+		const over = [...wantedLocks, ...wantedPaths].filter((p) => !grantedLocks.includes(p) && !grantedPaths.includes(p));
 		// A held lock is waited for unless the call says not to: nearly every refusal was followed
 		// by the same claim with `queue: true`, and agents that skipped it negotiated by message.
 		const line = params.queue !== false ? joinLines(me, busyLocks, lockHeld, now) : null;
-		const refused = [...held, ...(line ? line.full : busyLocks), ...wide, ...literal, ...badNames, ...negated];
+		const refused = [...held, ...(line ? line.full : busyLocks), ...leftFree, ...over, ...wide, ...literal, ...badNames, ...negated];
 		let refusal = "";
 		if (conflicts.length > 0) {
 			const owners = [...new Set(conflicts.map((c) => c.owner.callsign))];
@@ -776,12 +837,19 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		if (!line && busyLocks.length > 0) {
 			const one = busyLocks.length === 1;
 			const why = busyLocks.map((l) => `${l} is ${lockHeld.get(l)}`).join("; ");
-			const queue = `You are not in line (queue: false). To wait for ${one ? "it" : "them"} — you get ${one ? "it" : "each"}, and are woken, when it frees: telecom({ action: "claim", paths: ${listCall(busyLocks)} }).`;
+			const queue =
+				leftFree.length > 0
+					? `You are not in line (queue: false), and ${leftFree.join(", ")} ${leftFree.length === 1 ? "was" : "were"} left free: without a line, several locks are taken together or not at all. To take what is free now and wait for the rest — you get each, and are woken, when it frees: telecom({ action: "claim", paths: ${listCall([...leftFree, ...busyLocks])} }).`
+					: `You are not in line (queue: false). To wait for ${one ? "it" : "them"} — you get ${one ? "it" : "each"}, and are woken, when it frees: telecom({ action: "claim", paths: ${listCall(busyLocks)} }).`;
 			refusal = [refusal, `${why}. ${queue}`].filter(Boolean).join("\n");
 		}
+		const full =
+			over.length > 0
+				? `${over.map((p) => (isResource(p) ? p : claimShown(scopedOf(p)))).join(", ")}: one session holds at most ${CLAIMS_CAP} claims, and ${grantedLocks.length + grantedPaths.length > 0 ? "with this " : ""}you hold ${others + grantedLocks.length + grantedPaths.length}. Release what you are done with — telecom({ action: "release", paths: ["…"] }) — or claim a folder in place of its files, such as "src/auth/**".`
+				: "";
 		const queuedText = line?.text ?? [];
 		if (grantedPaths.length === 0 && grantedLocks.length === 0 && (line?.queued.length ?? 0) === 0) {
-			return fail([refusal, away, ...queuedText].filter(Boolean).join("\n"), { refused });
+			return fail([refusal, full, away, ...queuedText].filter(Boolean).join("\n"), { refused });
 		}
 		// Stored without closing punctuation (a clip "…" stays): it is quoted mid-sentence elsewhere.
 		const note = message ? clip(message, CLAIM_NOTE_CAP).replace(/[\s.!?]+$/, "") : "";
@@ -825,7 +893,7 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		const ttl = rt.claimTtlMinutes();
 		const overlap =
 			lanes.length > 0
-				? ` Note: ${lanes.join("; ")}. Your checkouts are separate, so both claims stand, but the work meets when the branches merge; agree on one owner if it may conflict.`
+				? ` Note: ${laneOverlapText(lanes)}. Your checkouts are separate, so both claims stand, but the work meets when the branches merge; agree on one owner if it may conflict.`
 				: "";
 		const lines: string[] = [];
 		// How a claim and a lock work is said once per context (`Runtime.firstTime`): on every call
@@ -895,6 +963,7 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 			if (stale) lines.push(stale);
 		}
 		if (refusal) lines.push(`Not claimed: ${refusal}`);
+		if (full) lines.push(`Not claimed: ${full}`);
 		if (away) lines.push(`Not claimed: ${away}`);
 		return ok(lines.join("\n"), {
 			claims: me.claims.map((c) => c.pattern),

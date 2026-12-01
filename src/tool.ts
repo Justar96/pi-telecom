@@ -57,7 +57,7 @@ const TOOL_PARAMETERS = Type.Object({
 	),
 	interrupt: Type.Optional(Type.Boolean({ description: "send: false holds it until the recipient's current run ends (progress updates, FYIs); default true." })),
 	timeoutSec: Type.Optional(Type.Number({ description: "ask: seconds until you are told no answer came (default 1800)." })),
-	queue: Type.Optional(Type.Boolean({ description: "claim: false refuses a held @lock instead of waiting in line for it (default: wait; you get it, and are woken, when it frees)." })),
+	queue: Type.Optional(Type.Boolean({ description: "claim: false refuses a held @lock instead of waiting in line for it, and takes several @locks all or none (default: wait; you get it, and are woken, when it frees)." })),
 	pid: Type.Optional(
 		Type.Integer({ description: "claim: keep these claims while this process runs (a background build or test); released when it exits. For the next job, claim again with its pid." }),
 	),

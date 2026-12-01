@@ -500,29 +500,38 @@ export class Runtime {
 		return told;
 	}
 
-	/** Tell the peers held back by `patterns` that they are free; returns their callsigns. Peers
-	 *  queued for a released lock are told too: the first of them takes it at once. */
+	/**
+	 * Tell the peers held back by `patterns` that they are free; returns their callsigns. Peers
+	 * queued for a released lock are told too: the first of them takes it at once. Each hears only
+	 * of what it waited for: a lane and its runtime are released in one call, and a peer in line
+	 * for the lane was told the runtime, which it never asked for, was its to work in.
+	 */
 	tellReleased(me: Presence, patterns: readonly string[]): string[] {
 		if (patterns.length === 0) return [];
-		const waiting = new Map<string, string>();
+		const waiting = new Map<string, { callsign: string; patterns: string[] }>();
+		const note = (id: string, callsign: string, pattern: string): void => {
+			const entry = waiting.get(id) ?? { callsign, patterns: [] };
+			if (!entry.patterns.includes(pattern)) entry.patterns.push(pattern);
+			waiting.set(id, entry);
+		};
 		for (const pattern of patterns) {
-			for (const [id, callsign] of this.contesters.get(pattern) ?? []) waiting.set(id, callsign);
+			for (const [id, callsign] of this.contesters.get(pattern) ?? []) note(id, callsign, pattern);
 			this.contesters.delete(pattern);
 		}
 		const peers = this.readPeers();
 		const locks = patterns.filter(isResource);
 		if (locks.length > 0) {
 			for (const peer of this.team(peers)) {
-				if (peer.queued?.some((q) => locks.some((l) => sameResource(l, q.pattern)))) waiting.set(peer.id, peer.callsign);
+				for (const lock of locks) if (peer.queued?.some((q) => sameResource(lock, q.pattern))) note(peer.id, peer.callsign, lock);
 			}
 		}
 		const live = new Set(peers.map((p) => p.id));
-		for (const id of waiting.keys()) {
+		for (const [id, entry] of waiting) {
 			if (live.has(id)) {
-				this.sendEvent(id, { topic: "claim.released", data: { patterns: [...patterns] } }, `${me.callsign} released ${patterns.join(", ")}`);
+				this.sendEvent(id, { topic: "claim.released", data: { patterns: entry.patterns } }, `${me.callsign} released ${entry.patterns.join(", ")}`);
 			}
 		}
-		return [...waiting.values()];
+		return [...waiting.values()].map((w) => w.callsign);
 	}
 
 	// ------------------------------------------------------------------ the team log

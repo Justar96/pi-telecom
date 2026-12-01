@@ -103,7 +103,7 @@ test("a pid that is not running does not turn the claim away: it is a normal cla
 	assert.ok(!made.isError, made.text);
 	assert.match(made.text, new RegExp(`pid ${dead} is not running, so this is a normal claim: idle claims expire after \\d+ min\\.`));
 	assert.equal(made.text.match(/is not running/g)?.length, 1, "said once");
-	assert.deepEqual(published(a)?.claims.map((c) => [c.pattern, c.pid, c.pidStart]), [["src/**", undefined, undefined], ["@cargo", undefined, undefined]]);
+	assert.deepEqual(published(a)?.claims.map((c) => [c.pattern, c.pid, c.pidStart]), [["@cargo", undefined, undefined], ["src/**", undefined, undefined]], "a record carries its locks first");
 	const bad = await a.tool({ action: "claim", paths: ["@cargo"], pid: -5 });
 	assert.ok(!bad.isError);
 	assert.match(bad.text, /pid -5 is not running, so this is a normal claim/);

@@ -37,7 +37,7 @@ import { homedir, tmpdir, userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { CALLSIGN_PATTERN } from "./callsign.ts";
 import { ENV } from "./config.ts";
-import { isResourceName } from "./glob.ts";
+import { isResource, isResourceName } from "./glob.ts";
 import { clip, messageOf, shortId } from "./util.ts";
 
 export const WIRE_VERSION = 1;
@@ -81,6 +81,19 @@ const TOOL_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 export const BLOCKED_CAP = 8;
 /** Most resource locks one agent may wait in line for (`queued`). */
 export const QUEUED_CAP = 8;
+/**
+ * Most claims one agent may hold by claiming (`claim` refuses past it). A record's claims are read
+ * up to a limit, and a claim past the reader's limit binds nobody while its holder believes it
+ * does: with no limit on the holder's side, an agent holding 33 path claims took two locks its
+ * teammates never saw, and one of them was taken again from under it. Generous: the same agent
+ * held 59 an hour later, file by file, in one cut across a large repository.
+ */
+export const CLAIMS_CAP = 128;
+/**
+ * Claims read from one record: every claim made by claiming, and a lock for each line the session
+ * may stand in, since a lock handed on from its line is taken whatever the record holds.
+ */
+const CLAIMS_READ = CLAIMS_CAP + QUEUED_CAP;
 /** Recipients one message may go to at once (`to: "alpha, bravo"`); more is a broadcast. */
 export const GROUP_CAP = 8;
 /** A larger count of asks owed is not believed: no session owes that many. */
@@ -480,7 +493,7 @@ const LIMITS = {
 	model: 80,
 	branch: 100,
 	path: 4096,
-	claims: 32,
+	claims: CLAIMS_READ,
 	recent: 24,
 	waits: WAITS_CAP,
 	blocked: BLOCKED_CAP,
@@ -530,6 +543,15 @@ function parseClaims(value: unknown): Claim[] {
 		});
 	}
 	return out;
+}
+
+/**
+ * Claims in the order a record carries them: locks first, the rest as they are. A reader keeps the
+ * first claims up to its limit (32 up to telecom 0.9.1), and a lock cut off there is held twice;
+ * a path claim cut off is one edit not held back.
+ */
+export function wireOrder(claims: readonly Claim[]): Claim[] {
+	return [...claims.filter((c) => isResource(c.pattern)), ...claims.filter((c) => !isResource(c.pattern))];
 }
 
 /** Queue entries name resources only (never paths), so a hostile entry cannot smuggle text. */
@@ -891,7 +913,7 @@ export function openTransport(root: string): Transport {
 			} catch (error) {
 				return { ok: false, reason: messageOf(error) };
 			}
-			return writeAtomic(presenceDir, `${record.id}.json`, `${JSON.stringify(record)}\n`);
+			return writeAtomic(presenceDir, `${record.id}.json`, `${JSON.stringify({ ...record, claims: wireOrder(record.claims) })}\n`);
 		},
 
 		removePresence(id) {

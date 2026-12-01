@@ -11,7 +11,7 @@ import { claimMatcher, claimsOverlap, isResourceName, laneRelativePattern, match
 import { declaredCycle, lineFor, lockLines, lostRaces } from "../src/locks.ts";
 import { findProjectRoot } from "../src/project.ts";
 import { Runtime } from "../src/runtime.ts";
-import { openTransport, parsePresence, type Presence, processStartTicks, WIRE_VERSION } from "../src/transport.ts";
+import { CLAIMS_CAP, openTransport, parsePresence, type Presence, processStartTicks, WIRE_VERSION, wireOrder } from "../src/transport.ts";
 import { createWaiting } from "../src/waiting.ts";
 import { eventually, makeProject, makeWorktree, Session, session, sleep, stopSessions, track, withEnv } from "./harness.ts";
 
@@ -178,6 +178,124 @@ test("locks: claiming a held @resource with queue: false is refused with its hol
 	const byName = await b.tool({ action: "send", paths: ["@cargo"], message: "how long?" });
 	assert.ok(!byName.isError, byName.text);
 	assert.match(byName.text, /sent to alpha, which claims "@cargo"/);
+});
+
+test("a lock taken by an agent that holds many path claims is seen by its teammates, whatever they keep of its record", async () => {
+	const proj = makeProject("p-lock-many-claims");
+	const a = await session(proj);
+	const b = await session(proj);
+	// Telecom up to 0.9.1 read the first 32 claims of a record and wrote them in the order made:
+	// an agent holding 33 path claims took two locks nobody saw, and a teammate took one again.
+	for (let i = 0; i < 5; i++) {
+		const made = await a.tool({ action: "claim", paths: Array.from({ length: 8 }, (_, n) => `src/m${i}/f${n}.ts`) });
+		assert.ok(!made.isError, made.text);
+	}
+	assert.match((await a.tool({ action: "claim", paths: ["@lane"], message: "gate" })).text, /^claimed @lane — gate/);
+	assert.equal(published(a)?.claims.length, 41);
+	const waits = await b.tool({ action: "claim", paths: ["@lane"] });
+	assert.match(waits.text, /^queued for @lane, held by alpha/, waits.text);
+	assert.deepEqual(published(b)?.claims, []);
+	// On the wire the locks come first, so a reader that keeps fewer claims still keeps them.
+	const raw = JSON.parse(readFileSync(join(process.env.PI_TELECOM_DIR as string, "presence", `${a.id}.json`), "utf8")) as Presence;
+	assert.equal(raw.claims[0]?.pattern, "@lane");
+	assert.equal(raw.claims.length, 41);
+	assert.deepEqual(wireOrder(raw.claims), raw.claims);
+	// The last path claim binds too.
+	mkdirSync(join(proj, "src", "m4"), { recursive: true });
+	writeFileSync(join(proj, "src", "m4", "f7.ts"), "x\n");
+	await b.read("src/m4/f7.ts");
+	assert.match((await b.edit("src/m4/f7.ts", "x", "y")).blocked ?? "", /inside alpha's claim "src\/m4\/f7\.ts"/);
+});
+
+test("claims: a session holds at most CLAIMS_CAP; what does not fit is refused with what to do, and nothing is claimed that peers would not see", async () => {
+	const proj = makeProject("p-claims-cap");
+	const a = await session(proj);
+	const b = await session(proj);
+	const many = (from: number, count: number) => Array.from({ length: count }, (_, n) => `gen/f${from + n}.ts`);
+	assert.ok(!(await a.tool({ action: "claim", paths: many(0, CLAIMS_CAP - 2) })).isError);
+	// Locks before paths: a path that does not fit can be claimed as part of a folder.
+	const mixed = await a.tool({ action: "claim", paths: [...many(1000, 3), "@cargo"] });
+	assert.ok(!mixed.isError, mixed.text);
+	assert.match(mixed.text, /^claimed gen\/f1000\.ts\./);
+	assert.match(mixed.text, /\nclaimed @cargo: yours until you release it/);
+	assert.match(mixed.text, new RegExp(`\nNot claimed: gen/f1001\\.ts, gen/f1002\\.ts: one session holds at most ${CLAIMS_CAP} claims, and with this you hold ${CLAIMS_CAP}\\. Release what you are done with — telecom\\(\\{ action: "release", paths: \\["…"\\] \\}\\) — or claim a folder in place of its files, such as "src/auth/\\*\\*"\\.`));
+	assert.deepEqual(mixed.details.refused, ["gen/f1001.ts", "gen/f1002.ts"]);
+	assert.equal(published(a)?.claims.length, CLAIMS_CAP, "every claim made is one peers read");
+	const full = await a.tool({ action: "claim", paths: ["@db"] });
+	assert.ok(full.isError, full.text);
+	assert.match(full.text, new RegExp(`^telecom: @db: one session holds at most ${CLAIMS_CAP} claims, and you hold ${CLAIMS_CAP}\\.`));
+	assert.ok(!(await b.tool({ action: "claim", paths: ["@db"] })).isError, "a lock refused for room was never held");
+	// Claiming what it holds again takes no room, and a release makes some.
+	assert.match((await a.tool({ action: "claim", paths: ["@cargo"] })).text, /^renewed @cargo/);
+	await a.tool({ action: "release", paths: ["gen/f0.ts"] });
+	assert.match((await a.tool({ action: "claim", paths: ["gen/**"] })).text, /^claimed gen\/\*\*/);
+	// A lock handed on from the line is taken whatever the record holds, and peers read it.
+	assert.match((await a.tool({ action: "claim", paths: ["@db"] })).text, /^queued for @db, held by bravo/);
+	await b.tool({ action: "release" });
+	await eventually(() => assert.equal(lockMessages(a).length, 1));
+	await eventually(() => assert.ok(published(a)?.claims.some((c) => c.pattern === "@db")));
+	assert.equal(published(a)?.claims.length, CLAIMS_CAP + 1);
+	assert.match((await b.tool({ action: "claim", paths: ["@db"], queue: false })).text, /@db is held by alpha/);
+});
+
+test("queue: false takes several locks together or not at all, says which was left free, and gives the call that waits", async () => {
+	const proj = makeProject("p-lock-all-or-none");
+	const a = await session(proj);
+	const b = await session(proj);
+	const c = await session(proj);
+	await a.tool({ action: "claim", paths: ["@lane"], message: "gate" });
+	// Granted one of two, an agent released it seconds later: it wanted both, and held up whoever
+	// claimed the free one meanwhile.
+	const none = await b.tool({ action: "claim", paths: ["@lane", "@runtime"], queue: false });
+	assert.ok(none.isError, none.text);
+	assert.match(none.text, /@lane is held by alpha since just now \(idle\) — gate\. You are not in line \(queue: false\), and @runtime was left free: without a line, several locks are taken together or not at all\. To take what is free now and wait for the rest — you get each, and are woken, when it frees: telecom\(\{ action: "claim", paths: \["@runtime", "@lane"\] \}\)\.$/);
+	assert.deepEqual(none.details.refused, ["@lane", "@runtime"]);
+	assert.deepEqual(published(b)?.claims, []);
+	assert.equal(published(b)?.queued, undefined);
+	assert.match((await c.tool({ action: "claim", paths: ["@runtime"] })).text, /^claimed @runtime/, "left free means free");
+	await c.tool({ action: "release" });
+	// A path in the same call is not a lock: it is claimed.
+	const withPath = await b.tool({ action: "claim", paths: ["src/x.ts", "@lane", "@runtime"], queue: false });
+	assert.ok(!withPath.isError, withPath.text);
+	assert.match(withPath.text, /^claimed src\/x\.ts/);
+	assert.deepEqual(published(b)?.claims.map((cl) => cl.pattern), ["src/x.ts"]);
+	// All free: all taken. A lock already held is renewed, whatever the others do.
+	assert.match((await b.tool({ action: "claim", paths: ["@runtime", "@db"], queue: false })).text, /^claimed @runtime, @db/);
+	const kept = await b.tool({ action: "claim", paths: ["@runtime", "@lane"], queue: false });
+	assert.ok(!kept.isError, kept.text);
+	assert.match(kept.text, /^renewed @runtime: yours for another \d+ min\.\nNot claimed: @lane is held by alpha[^\n]*You are not in line \(queue: false\)\. To wait for it/);
+	// With a line to stand in (the default), what is free is taken and the rest waited for.
+	const lined = await c.tool({ action: "claim", paths: ["@lane", "@port"] });
+	assert.match(lined.text, /^claimed @port/);
+	assert.match(lined.text, /\nqueued for @lane, held by alpha/);
+});
+
+test("release: each teammate hears only of what it waited for, and never that a lock it does not hold is its to work in", async () => {
+	const proj = makeProject("p-release-told");
+	const a = await session(proj);
+	const b = await session(proj);
+	const c = await session(proj);
+	await a.tool({ action: "claim", paths: ["@lane", "@runtime", "src/**"], message: "gate" });
+	await b.tool({ action: "claim", paths: ["@lane"] });
+	await c.tool({ action: "claim", paths: ["@lane"] });
+	// A lane and its runtime are released in one call: bravo, in line for the lane, was told
+	// "alpha released @runtime — You can work there now".
+	await a.tool({ action: "release", paths: ["@lane", "@runtime"] });
+	await eventually(() => assert.equal(lockMessages(b).length, 1));
+	await sleep(150);
+	assert.deepEqual(b.sentOf("telecom-claim").map((m) => m.content.split("\n")[0]), ["**📡 @lane is yours now (alpha released it)**"]);
+	assert.equal(c.sentOf("telecom-claim").length, 0, "still in line: nothing to hear");
+	// An older telecom sends every pattern of a release to everyone it tells. Locks among them are
+	// no news to an agent that is not in line for them; paths still are.
+	const net = openTransport(process.env.PI_TELECOM_DIR as string);
+	const event = (id: string, to: string, patterns: string[]) =>
+		net.deliver({ v: WIRE_VERSION, id, ts: Date.now(), from: a.id, fromCallsign: "alpha", to, kind: "event", topic: "claim.released", text: "alpha released", data: { patterns } } as never);
+	assert.ok(event("ev-old-1", c.id, ["@runtime", "@port"]).ok);
+	assert.ok(event("ev-old-2", b.id, ["@lane", "@runtime", "src/**"]).ok);
+	await eventually(() => assert.equal(b.sentOf("telecom-claim").length, 2));
+	assert.match(b.sentOf("telecom-claim")[1]?.content ?? "", /^\*\*📡 alpha released src\/\*\*\*\*\n\nYou can work there now\.$/);
+	await sleep(150);
+	assert.equal(c.sentOf("telecom-claim").length, 0);
 });
 
 test("locks bind across worktrees: a lock is the repository's, not a checkout's", async () => {

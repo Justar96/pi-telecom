@@ -109,7 +109,9 @@ export function registerGuard(rt: Runtime): Guard {
 		const stale = awareness.checkStale(path, event.toolName, cfg.guard, peers, me.id, me.projectRoot);
 		const blocked = verdictToResult(stale, event.toolCallId);
 		if (blocked) return blocked;
-		if (cfg.guard !== "off") verdictToResult(awareness.checkLanes(path, peers, me), event.toolCallId);
+		// A lane note the claim's warning already carries is not said twice.
+		const said = claim.action === "warn" ? (claim.laneNotes ?? []) : [];
+		if (cfg.guard !== "off") verdictToResult(awareness.checkLanes(path, peers, me, said), event.toolCallId);
 		return undefined;
 	});
 

@@ -224,13 +224,17 @@ export function createInbound(rt: Runtime, waiting: Waiting): Inbound {
 			}
 			case "claim.released": {
 				// A lock this agent queues for goes to the first in line: it hears only if that is it.
-				const queued = waiting.released(env.from, env.fromCallsign, event.data.patterns, env.ts);
-				const rest = event.data.patterns.filter((p) => !queued.includes(p));
-				if (queued.length > 0 && rest.length === 0) return;
+				// A lock it is not in line for is no news either: it took the lock already (this
+				// refresh saw it free before the event was read, and said so), or it never asked for
+				// it (an older telecom sends every pattern of a release to everyone held back by
+				// one). "You can work there now" about a lock an agent does not hold is wrong.
+				waiting.released(env.from, env.fromCallsign, event.data.patterns, env.ts);
+				const rest = event.data.patterns.filter((p) => !isResource(p));
+				if (rest.length === 0) return;
 				const patterns = rest.join(", ");
 				rt.inject(
 					MESSAGE_TYPES.claim,
-					`**📡 ${env.fromCallsign} released ${patterns || "their claim"}**\n\nYou can work there now.`,
+					`**📡 ${env.fromCallsign} released ${patterns}**\n\nYou can work there now.`,
 					peer,
 					"passive",
 				);

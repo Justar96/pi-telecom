@@ -202,10 +202,20 @@ owners, coupled boundaries, durability limits and regression tests. Use it when 
   verdict and committed in `tool_result` only when the call succeeded, so a call blocked by a
   later check, or one that fails, does not use them up. A claim that blocks is told at once. An
   advisory match (another lane, an unresponsive owner) never hides a binding claim later in the
-  scan.
+  scan. A lane claim's note is told as often as its owner is (`laneClaim`: once per file and
+  `CONTEST_WINDOW_MS`), and carries the owner's own change to its copy when there is one, so
+  `checkLanes` does not say it again in the same call (`said`).
+- **Claims on the wire.** A session claims at most `CLAIMS_CAP` (`claim` refuses past it, locks
+  before paths), and readers keep `CLAIMS_CAP + QUEUED_CAP` claims of a record: a lock handed on
+  from a line is taken whatever the record holds. A record carries its locks first
+  (`wireOrder`), since telecom up to 0.9.1 keeps the first 32 claims and wrote them in the order
+  made: a lock past that was invisible, and was taken twice. A claim nobody reads binds nobody
+  while its holder believes it does, so never add a claim to a record without room for it.
 - **Envelope kinds:** `message`, `broadcast`, `ask`, `answer`, and `event`. Event topics are
   `file.changed`, `claim.contested` (with `lane: true` when the edit was in another checkout and
-  nothing was held back), `claim.released` (also sent to peers queued for a released lock) and
+  nothing was held back), `claim.released` (also sent to peers queued for a released lock; each recipient gets only the
+  patterns it was held back by or stands in line for, and a receiver ignores locks it is not in
+  line for, since older senders name every pattern of the release) and
   `ask.withdrawn`. An `ask` may carry optional `async: true` (the asker is not waiting); every
   ask this version sends carries it. Older peers sent blocking asks without it, and still do.
   A human `message` may carry optional `triggerTurn: true` for an explicit `/telecom run` task.
@@ -249,7 +259,9 @@ owners, coupled boundaries, durability limits and regression tests. Use it when 
 - **Locks and declared waits.** A claim pattern starting with `@` is a resource lock
   (`glob.ts`, `isResource`): it matches no path, overlaps only the same name (without case), and
   binds across lanes. Claiming a held lock joins its line unless the call says `queue: false`
-  (then it is refused); a lock the claimant holds live is never in conflict, whoever is in line.
+  (then it is refused, and no other lock of the call is taken: without a line, several locks are
+  all or none; one it already holds is still renewed); a lock the claimant holds live is never in
+  conflict, whoever is in line.
   Waiters publish `queued` (`{ pattern, since }`, a past time: a forged `0`
   or future `since` is dropped). When the lock frees (release, departure, expiry), the first
   responsive waiter claims it; simultaneous claims keep the earlier `since`, then the lower id.

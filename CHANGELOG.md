@@ -6,6 +6,37 @@ All notable changes to `@justar_96/pi-telecom`. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **`queue: false` takes several locks together or not at all.** A claim for a lane and its
+  runtime that found one of them held took the other and was told so; each time, the agent
+  released it seconds later and claimed again. Now the free lock is left free, and the refusal
+  names it and gives the call that takes it and waits for the rest. A lock the agent already
+  holds is still renewed, paths in the same call are still claimed, and with a line to stand in
+  (the default) nothing changes.
+- An edit inside a claim made in another worktree is noted once per file (every 10 minutes at
+  most, as often as the claim's owner is told), not on every edit. When the owner has also changed
+  its copy of the file, the one note says so, instead of two notes naming one teammate, one file
+  and the same call.
+- A claim that overlaps several of a teammate's claims in another worktree names them in one
+  clause (`"e2e/**" overlaps 4 of charlie's claims in worktree …: "a", "b", …`), not one clause
+  each with its note and the worktree's path.
+
+### Fixed
+
+- **A lock taken by an agent holding many claims is seen by its teammates.** A record's claims
+  were read up to the first 32, in the order they were made, and nothing limited how many a
+  session could make: an agent holding 33 path claims took two locks no teammate saw, and one of
+  them was claimed again from under it, so two gates ran on one machine at once. A session now
+  holds at most 128 claims; one past that is refused, with the advice to release what is finished
+  or to claim a folder in place of its files. A record carries its locks first, so teammates
+  still on an older telecom see them too (they still miss path claims past the 32nd).
+- **A released lock is told only to those in line for it.** A lane and its runtime released in
+  one call told an agent in line for the lane "alpha released @runtime — You can work there now",
+  about a lock it never asked for and did not hold; so did a release read just after the agent
+  had taken the lock. Each teammate now hears only of what it waited for, and a lock it is not in
+  line for is no news.
+
 ## [0.9.1] - 2026-11-28
 
 ### Changed
