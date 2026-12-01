@@ -6,6 +6,8 @@ All notable changes to `@justar_96/pi-telecom`. The format follows
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-01
+
 ### Changed
 
 - **`queue: false` takes several locks together or not at all.** A claim for a lane and its
@@ -668,7 +670,8 @@ First release.
   presence repairs itself.
 - Prompt cache unaffected: 84.4 % hit rate with and without telecom on Claude Sonnet 5.5.
 
-[Unreleased]: https://github.com/Justar96/pi-telecom/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/Justar96/pi-telecom/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/Justar96/pi-telecom/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/Justar96/pi-telecom/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/Justar96/pi-telecom/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/Justar96/pi-telecom/compare/v0.7.0...v0.8.0
