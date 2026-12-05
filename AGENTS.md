@@ -49,7 +49,7 @@ TELECOM_OMP=<omp cli> npm run e2e:omp                       # real omp + pi proc
 | `src/guard.ts` | `tool_call`/`tool_result` hooks: acting on `awareness` verdicts, announcing own edits. |
 | `src/turns.ts` | Run boundaries: `before_agent_start` (prompt task, brief, `LOG_HINT`), active tool step, `agent_before_settle` (deferred messages + owed-ask reminder), `agent_settled`. |
 | `src/actions.ts` | `telecom` tool `execute`: one handler per action (`board`, `status`, `send`, `ask`, `reply`, `broadcast`, `claim`, `release`, `log`). |
-| `src/tool.ts` | Static half of `telecom`: schema, description, guidelines, renderers (`renderShell: "self"`), `ok`/`fail` (rule 1). |
+| `src/tool.ts` | Static half of `telecom`: schema, description, guidelines, per-action result `details` types, renderers drawn from them (`renderShell: "self"`), `ok`/`fail` (rule 1). |
 | `src/command.ts` | `/telecom` subcommands, board panel, command list, completions. |
 | `src/address.ts` | Target resolution (`resolveTarget`, `ownerOf`) and sender hints (`stateHint`). Pure. |
 | `src/transport.ts` | Wire: root dir, liveness (`readStartTicks`, `jobRuns`), debounced departures, `.left` marks, presence, envelopes, `parseEvent`, `deliver`/`drain`, reload handoff, **all peer-data validation**. |

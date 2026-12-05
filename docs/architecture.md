@@ -280,3 +280,26 @@ departed session's entries are read for `LOG_RETENTION_MS`.
   and a unit that moves back meanwhile is no news. A unit's lanes are a set (`laneTexts`: every
   checkout of its recent in-repository edits), and only a checkout not told before is a move:
   agents edit notes in one checkout and code in another by turns.
+
+## The tool result
+
+- **Text for the model, facts for the rest.** Every `telecom` result carries the text the model
+  reads (`content`) and the facts behind it (`details`, which `structuredContent` equals: rule 10),
+  typed per action in `tool.ts` (`StatusDetails`, `SendDetails`, `AskDetails`, `ClaimDetails`,
+  `ReleaseDetails`, …). Providers send only `content` to the model, on pi and on omp. On pi, a
+  codemode script gets `structuredContent` in place of the text (the tool declares `outputSchema`),
+  and what the script prints does reach the model. So `details` hold facts only: no guidance, no
+  how-it-works, and never the agent's own words said back (rule 9). `outputSchema` stays
+  `{ ok, ... }`: codemode writes it into its own tool description, which every such session pays for.
+- **The transcript draws the facts.** `renderResult` builds the rows the human sees from `details`
+  (`factRows`): ✓ what was done, ◷ a lock waited for, ⚠ news (a lane overlap, a lost race, each kind
+  of pattern not claimed, a teammate that waits for this agent, a wait cycle). The text written for
+  the model is never parsed: expanded, it follows word for word, muted, so its wording can change
+  without breaking the view. Where both say the same sentence (a lane overlap, a claim held back),
+  they share one formatter (`laneOverlapText`, `overlapClause`).
+- **Old results.** A session draws its saved results again, including those an older telecom wrote
+  without these facts. Each action's rows need a field older results lack (`sent`, `hint`, `task`,
+  `claimed`, `claims`; a reply or a broadcast had all it needs already); without it, the text is
+  shown as it is, muted. Nothing is guessed from it.
+- **The board and the log** are the answer the call asked for: their text is the view, styled
+  (`styleBoard`). A failure shows its text whole: a refusal says what to do next, for the human too.

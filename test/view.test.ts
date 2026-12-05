@@ -132,7 +132,10 @@ test("render: a peer's message, this agent's own send and an answer all draw Mar
 	const answer = shown(MESSAGE_TYPES.reply, `**📡 Reply from bravo** to your ask "which script?"\n\n${body}`);
 	assert.match(answer, /<mdListBullet>•<\/mdListBullet> <text>run it <\/text>\*<text>once<\/text>\*/);
 	// The ask itself: what happened, its handle dimmed, and the guidance only once expanded.
-	const asked = { content: [{ type: "text", text: "asked bravo (idle — this wakes them) — handle ask-1\nCarry on with other work: the answer arrives as a message and wakes you." }], details: { ok: true, to: "bravo", askId: "ask-1" } };
+	const asked = {
+		content: [{ type: "text", text: "asked bravo (idle — this wakes them) — handle ask-1\nCarry on with other work: the answer arrives as a message and wakes you." }],
+		details: { ok: true, to: "bravo", askId: "ask-1", hint: "idle — this wakes them" },
+	};
 	const draw = (expanded: boolean) => (TOOL_SPEC as any).renderResult(asked, { expanded, isPartial: false }, tagged, { args: { action: "ask", to: "bravo" } }).render(400).join("\n");
 	assert.match(draw(false), /<dim> · ask-1<\/dim>/);
 	assert.doesNotMatch(draw(false), /Carry on/);
@@ -212,35 +215,86 @@ test("render: a claim result shows the paths it left out under what it claimed",
 		'claimed src/x.ts — parser. Peers editing there are held back and you are told. Release with telecom({ action: "release" }) when done; idle claims expire after 120 min.',
 		"Not claimed: /work/** overlaps a checkout of this repository, where claims are made inside it.",
 	].join("\n");
-	const result = { content: [{ type: "text", text }], details: { ok: true } };
-	const rendered = (TOOL_SPEC as any).renderResult(result, { expanded: true, isPartial: false }, PLAIN_THEME, { args: { action: "claim" } });
+	const details = { ok: true, claims: ["src/x.ts"], claimed: ["src/x.ts"], refused: ["/work/**"], notClaimed: [{ pattern: "/work/**", why: "covers-checkout" }] };
+	const rendered = (TOOL_SPEC as any).renderResult({ content: [{ type: "text", text }], details }, { expanded: true, isPartial: false }, PLAIN_THEME, { args: { action: "claim" } });
 	const out = rendered.render(160).join("\n");
 	assert.match(out, /✓ claimed src\/x\.ts/);
 	assert.match(out, /⚠ Not claimed: \/work\/\*\* overlaps a checkout of this repository/);
 });
 
 test("render: the short claim, lock, queue and status results show what happened in a row each", () => {
-	const show = (action: string, text: string) =>
+	const show = (action: string, text: string, details: Record<string, unknown>) =>
 		(TOOL_SPEC as any)
-			.renderResult({ content: [{ type: "text", text }], details: { ok: true } }, { expanded: false, isPartial: false }, PLAIN_THEME, { args: { action } })
+			.renderResult({ content: [{ type: "text", text }], details: { ok: true, ...details } }, { expanded: false, isPartial: false }, PLAIN_THEME, { args: { action } })
 			.render(160)
 			// Without the panel's edge.
 			.map((l: string) => l.replace(/^▎ ?/, "").trimEnd())
 			.join("\n")
 			.trim();
-	// What a claim covers ends at its reason or its full stop, never inside a file name.
-	assert.equal(show("claim", "claimed src/x.ts, docs/a.md."), "✓ claimed src/x.ts, docs/a.md");
-	assert.equal(show("claim", "claimed src/x.ts — the parser."), "✓ claimed src/x.ts");
-	assert.equal(show("claim", "claimed src/x.ts. Kept while process 4242 runs."), "✓ claimed src/x.ts");
-	assert.equal(show("claim", "claimed @cargo — build: yours until you release it."), "✓ claimed @cargo");
-	assert.equal(show("claim", "renewed @cargo: yours while process 4242 runs."), "✓ renewed @cargo");
-	assert.equal(show("claim", "queued for @cargo, held by bravo since 2m ago (busy) — build. Not yours yet. You are woken when it is."), "◷ queued for @cargo");
-	assert.equal(show("claim", "queued for @cargo, free, but bravo is first in line for it and takes it now; ahead of you: bravo. Not yours yet. You are woken when it is."), "◷ queued for @cargo");
-	assert.equal(show("status", "status set"), "✓ status set");
-	assert.equal(show("status", "status set · waiting for bravo"), "✓ status set · waiting for bravo");
-	assert.equal(show("status", "task unchanged · no longer waiting for anyone"), "✓ task unchanged · no longer waiting for anyone");
-	assert.equal(show("status", `status set — peers see: ${"x ".repeat(40)}…`), "✓ status set");
-	assert.match(show("status", "status set\nbravo waits for you."), /^✓ status set\n\s*⚠ bravo waits for you\.$/);
+	// What a claim covers comes from its facts (`details`), never from the text: a reason, a full
+	// stop or what the claim lasts for never ends up in the row.
+	const paths = (claimed: string[]) => ({ claims: claimed, claimed });
+	assert.equal(show("claim", "claimed src/x.ts, docs/a.md.", paths(["src/x.ts", "docs/a.md"])), "✓ claimed src/x.ts, docs/a.md");
+	assert.equal(show("claim", "claimed src/x.ts — the parser.", paths(["src/x.ts"])), "✓ claimed src/x.ts");
+	assert.equal(show("claim", "claimed src/x.ts. Kept while process 4242 runs.", paths(["src/x.ts"])), "✓ claimed src/x.ts");
+	assert.equal(show("claim", "claimed @cargo — build: yours until you release it.", { claims: ["@cargo"], claimed: [], taken: ["@cargo"] }), "✓ claimed @cargo");
+	assert.equal(show("claim", "renewed @cargo: yours while process 4242 runs.", { claims: ["@cargo"], claimed: [], renewed: ["@cargo"] }), "✓ renewed @cargo");
+	const queued = { claims: [], claimed: [], queued: ["@cargo"] };
+	assert.equal(show("claim", "queued for @cargo, held by bravo since 2m ago (busy) — build. Not yours yet. You are woken when it is.", queued), "◷ queued for @cargo");
+	assert.equal(show("claim", "queued for @cargo, free, but bravo is first in line for it and takes it now; ahead of you: bravo. Not yours yet. You are woken when it is.", queued), "◷ queued for @cargo");
+	assert.equal(show("status", "status set", { task: "set" }), "✓ status set");
+	assert.equal(show("status", "status set · waiting for bravo", { task: "set", waitingFor: ["bravo"], waits: "declared" }), "✓ status set · waiting for bravo");
+	assert.equal(show("status", "task unchanged · no longer waiting for anyone", { task: "unchanged", waits: "cleared" }), "✓ task unchanged · no longer waiting for anyone");
+	assert.equal(show("status", `status set — peers see: ${"x ".repeat(40)}…`, { task: "set" }), "✓ status set");
+	assert.match(show("status", "status set\nbravo waits for you.", { task: "set", waiters: ["bravo"] }), /^✓ status set\n\s*⚠ bravo waits for you\.$/);
+});
+
+test("render: a result is drawn from its facts, whatever its text says; one saved by an older telecom shows its text plainly", async () => {
+	const proj = makeProject("p-view-facts");
+	const a = await session(proj);
+	const b = await session(proj);
+	await eventually(async () => assert.equal((await a.tool({ action: "board" })).details.peers.length, 1));
+	type Result = { text: string; details: Record<string, unknown>; isError: boolean };
+	/** A result as the transcript draws it, without the panel's edge; `text` replaces what the model read. */
+	const draw = (args: Record<string, unknown>, res: Result, expanded = false, text = res.text) =>
+		(TOOL_SPEC as any)
+			.renderResult({ content: [{ type: "text", text }], details: res.details, isError: res.isError }, { expanded, isPartial: false }, PLAIN_THEME, { args })
+			.render(400)
+			.map((l: string) => l.replace(/^▎ ?/, "").trimEnd())
+			.filter(Boolean)
+			.join("\n");
+	const calls: Array<{ args: Record<string, unknown>; res: Result }> = [];
+	const call = async (s: Session, args: Record<string, unknown>) => {
+		const res = await s.tool(args);
+		assert.ok(!res.isError, res.text);
+		calls.push({ args, res });
+		return draw(args, res);
+	};
+	// Paths: one taken; one a teammate's claim holds back, the other taken.
+	assert.equal(await call(a, { action: "claim", paths: ["src/x.ts"], message: "parser" }), "✓ claimed src/x.ts");
+	assert.equal(await call(b, { action: "claim", paths: ["src/x.ts", "src/y.ts"] }), '✓ claimed src/y.ts\n⚠ Not claimed: "src/x.ts" overlaps alpha\'s claim "src/x.ts" (parser).');
+	// Locks: taken, then waited for in line.
+	assert.equal(await call(b, { action: "claim", paths: ["@cargo"] }), "✓ claimed @cargo");
+	assert.equal(await call(a, { action: "claim", paths: ["@cargo", "@bad name"] }), '◷ queued for @cargo\n⚠ Not claimed: "@bad name" is not a lock name.');
+	// Status, messages and release.
+	assert.equal(await call(a, { action: "status", message: "parser, then the api", waitingFor: ["bravo"] }), "✓ status set · waiting for bravo");
+	assert.match(await call(a, { action: "send", to: "bravo", message: "x.ts is yours after lunch", interrupt: false }), /^✓ sent to bravo · (idle|busy)[^\n]*$/);
+	assert.match(await call(a, { action: "ask", to: "bravo", message: "is y.ts final?" }), /^✓ asked bravo \(.+\) · ask-[^\n]*$/);
+	assert.equal(await call(a, { action: "broadcast", message: "rebasing", paths: ["src"] }), "✓ broadcast to bravo · about src: agents working there get it now, the rest at their next prompt");
+	assert.match(await call(a, { action: "release", paths: ["src/x.ts"] }), /^✓ released src\/x\.ts( · told bravo, who had been waiting)?$/);
+	// Expanded, the text the model read follows, word for word.
+	const [first] = calls;
+	assert.ok(first);
+	assert.equal(draw(first.args, first.res, true), `✓ claimed src/x.ts\n${first.res.text}`);
+	// The rows come from the facts alone: reworded for the model, a result still shows the same.
+	for (const { args, res } of calls) assert.equal(draw(args, res, false, "Reworded: nothing here reads like the old text."), draw(args, res), String(args.action));
+	// A result saved before results carried these facts shows its text as it is: nothing guessed.
+	const old = { ...first.res, details: { ok: true, claims: ["src/x.ts"] } };
+	assert.equal(draw(first.args, old), first.res.text);
+	assert.doesNotMatch(draw(first.args, old), /✓/);
+	const oldAsk = calls.find((c) => c.args.action === "ask");
+	assert.ok(oldAsk);
+	assert.equal(draw(oldAsk.args, { ...oldAsk.res, details: { ok: true, to: "bravo", askId: oldAsk.res.details.askId } }), oldAsk.res.text);
 });
 
 test("view: the help names every command", () => {

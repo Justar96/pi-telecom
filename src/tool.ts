@@ -37,7 +37,7 @@ const RESULT_FOLD_LINES = 8;
 const BOARD_FOLD_LINES = 24;
 /** A call's message is previewed up to this many characters until expanded. */
 const CALL_PREVIEW_CHARS = 400;
-/** Where a delivery report lists the agents it did not reach; the result renderer looks for it. */
+/** Where a delivery report lists the agents it did not reach; the result renderer draws it in red. */
 const FAILED_MARK = " (failed: ";
 
 const TOOL_ACTIONS = ["board", "send", "ask", "reply", "broadcast", "status", "claim", "release", "log"] as const;
@@ -82,7 +82,8 @@ export type ToolResult = {
 	isError?: boolean;
 };
 
-export function ok(text: string, details: Record<string, unknown> = {}): ToolResult {
+/** A result the action succeeded with: its text for the model, and its facts (`details`, below). */
+export function ok<D extends object>(text: string, details?: D): ToolResult {
 	const data = { ok: true, ...details };
 	return { content: [{ type: "text", text }], details: data, structuredContent: data as JsonValue };
 }
@@ -92,7 +93,7 @@ export function deliveryReport(reached: readonly string[], failed: readonly stri
 	return `${reached.join(", ") || "nobody"}${failed.length ? `${FAILED_MARK}${failed.join(", ")})` : ""}`;
 }
 
-export function fail(text: string, details: Record<string, unknown> = {}): ToolResult {
+export function fail<D extends object>(text: string, details?: D): ToolResult {
 	const data = { ok: false, ...details };
 	return {
 		content: [{ type: "text", text: `telecom: ${text}` }],
@@ -100,6 +101,162 @@ export function fail(text: string, details: Record<string, unknown> = {}): ToolR
 		structuredContent: data as JsonValue,
 		isError: true,
 	};
+}
+
+// ------------------------------------------------------------------ what each result carries
+
+// The facts a result carries besides its text, per action, in `details` (and in `structuredContent`,
+// the same object: AGENTS.md, rule 10). The transcript draws a result from these (`factRows`), never
+// from the text written for the model. No provider sends them to the model; a codemode script gets
+// them in place of the text, and what it prints reaches the model. So: facts only, never guidance,
+// and never the agent's own words said back (rule 9). Fields are only ever added (results are saved
+// and drawn again by later versions), and `outputSchema` stays `{ ok, ... }`: it is part of the
+// codemode tool's description, which every such session pays for.
+
+/** An agent a message or an ask reached: how it was found, and when it reads it (`stateHint`). */
+export interface Reached {
+	to: string;
+	/** Found by path: `claims "src/db/**"`, `changed src/x.ts 2m ago`. */
+	via?: string;
+	/** "idle — this wakes them", "busy — it reaches them before their next step", …. */
+	hint: string;
+}
+
+export interface BoardDetails {
+	callsign: string;
+	peers: string[];
+}
+
+export interface StatusDetails {
+	/** What the call did to the task peers see; "read": it named neither a task nor waits. */
+	task: "set" | "unchanged" | "read";
+	/** read: the task peers see, if any. */
+	current?: string;
+	/** Whom this agent waits for now. */
+	waitingFor?: string[];
+	/** What the call did to its waits: declared them, kept them over a new task, or cleared them. */
+	waits?: "declared" | "kept" | "cleared";
+	/** With a new task: the teammates that wait for this agent. */
+	waiters?: string[];
+	/** The wait cycle the declaration closes, from this agent round to it again. */
+	cycle?: string[];
+}
+
+export interface SendDetails {
+	/** One recipient. */
+	to?: string;
+	/** Several: who got it, and who did not. */
+	reached?: string[];
+	failed?: string[];
+	/** Every agent it reached. */
+	sent: Reached[];
+	/** reply: no ask was waiting (or the handle was this agent's own ask), so it went as a message. */
+	asMessage?: true;
+}
+
+export interface AskDetails extends Reached {
+	askId: string;
+}
+
+export interface ReplyDetails {
+	to: string;
+	askId: string;
+}
+
+export interface BroadcastDetails {
+	reached: string[];
+	failed: string[];
+}
+
+/** A pattern a claim did not take, and why. */
+export interface ClaimRefusal {
+	/** As shown (a worktree claim names its checkout), or as written when refused as written. */
+	pattern: string;
+	/**
+	 * "claimed": a teammate's claim holds it back (`by`, `theirs`, `note`). With `queue: false`: a lock
+	 * "held" by `by`, one `by` is "first-in-line" for, and a free one "left-free" (all or none).
+	 * "cap", "line-full": past `CLAIMS_CAP` claims, or `QUEUED_CAP` locks in line. Refused as
+	 * written: "covers-checkout" (outside the repository, over a checkout of it), "glob-name" (a
+	 * name on the way has glob syntax), "lock-name" (malformed), "negated" (a leading "!").
+	 */
+	why: "claimed" | "held" | "first-in-line" | "left-free" | "cap" | "line-full" | "covers-checkout" | "glob-name" | "lock-name" | "negated";
+	by?: string;
+	/** The teammate's claim, as shown, and its reason. */
+	theirs?: string;
+	note?: string;
+}
+
+/** A teammate's claims in another checkout that one claim made overlaps: a note, not a conflict. */
+export interface LaneOverlapGroup {
+	/** The claim made, as shown. */
+	mine: string;
+	owner: string;
+	/** Where the teammate's claims bind: "worktree /x/feature". */
+	lane: string;
+	/** How many of the teammate's claims it overlaps. */
+	count: number;
+	/** One: the teammate's claim, as shown, and its reason. */
+	theirs?: string;
+	note?: string;
+	/** Several: the first few, relative to their checkout. */
+	named?: string[];
+}
+
+export interface ClaimDetails {
+	/** Every claim this agent holds now, as stored. */
+	claims: string[];
+	/** The path claims this call made, as shown. */
+	claimed: string[];
+	/** The locks it took, and those it held already (renewed). */
+	taken?: string[];
+	renewed?: string[];
+	/** The locks it waits in line for. */
+	queued?: string[];
+	/** Locks another agent took at the same moment, first: this agent is first in line. */
+	lost?: string[];
+	/** Every pattern not taken (a held path as stored, the rest as written), and why each was not
+	 *  (`notClaimed`, as results show them). */
+	refused?: string[];
+	notClaimed?: ClaimRefusal[];
+	/** Teammates' claims in other checkouts that the claims made overlap: how many, and grouped. */
+	laneOverlaps?: number;
+	overlaps?: LaneOverlapGroup[];
+}
+
+export interface ReleaseDetails {
+	released: string[];
+	leftQueue?: string[];
+	/** Teammates told that what they waited for is free. */
+	told?: string[];
+	/** The claims this agent still holds. */
+	claims: string[];
+}
+
+export interface LogDetails {
+	entries: number;
+	total: number;
+}
+
+/** `"src/x.ts" overlaps bravo's claim "src/**" (parser)`: one claim meeting a teammate's. */
+export function overlapClause(mine: string, owner: string, theirs: string, note?: string): string {
+	return `"${mine}" overlaps ${owner}'s claim "${theirs}"${note ? ` (${note})` : ""}`;
+}
+
+/**
+ * Lane overlaps as a claim's result tells them, to the model and to the human. A wide claim
+ * ("e2e/**") overlaps every claim a teammate holds under it in one worktree: told one by one, each
+ * with its note and the worktree's path, they were most of a 3,000-character result. Several in one
+ * worktree are one clause.
+ */
+export function laneOverlapText(groups: readonly LaneOverlapGroup[]): string {
+	return groups
+		.map((g) => {
+			if (g.count === 1) return `${overlapClause(g.mine, g.owner, g.theirs ?? "", g.note)} in ${g.lane}`;
+			const named = (g.named ?? []).map((n) => `"${n}"`);
+			const more = g.count - named.length;
+			return `"${g.mine}" overlaps ${g.count} of ${g.owner}'s claims in ${g.lane}: ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}`;
+		})
+		.join("; ");
 }
 
 /** Everything `registerTool` needs except `execute`. */
@@ -174,7 +331,7 @@ export const TOOL_SPEC = {
 			const paintLine = (l: string) => dimCalls(theme, l, (t) => paintCallsigns(theme, t, names, (x) => theme.fg("error", x)));
 			lines = reason.map((l, i) => (i === 0 ? `${theme.fg("error", "✗")} ${paintLine(l)}` : `  ${paintLine(l)}`));
 		} else {
-			lines = resultLines(context.args?.action, text, names, theme)
+			lines = resultRows(context.args, text, details, names, theme)
 				.filter((l) => expanded || !l.quiet)
 				.map((l) => l.text);
 		}
@@ -206,10 +363,18 @@ function mentioned(args: Partial<ToolParams> | undefined): string[] {
 
 function detailCallsigns(details: Record<string, unknown>): string[] {
 	const names: string[] = [];
-	for (const key of ["to", "from", "callsign", "waiting"]) if (typeof details[key] === "string") names.push(details[key] as string);
-	for (const key of ["peers", "reached", "failed"]) {
+	const add = (value: unknown) => {
+		if (typeof value === "string") names.push(value);
+	};
+	for (const key of ["to", "from", "callsign", "waiting"]) add(details[key]);
+	for (const key of ["peers", "reached", "failed", "waitingFor", "waiters", "cycle", "told"]) {
 		const list = details[key];
-		if (Array.isArray(list)) for (const c of list) if (typeof c === "string") names.push(c);
+		if (Array.isArray(list)) list.forEach(add);
+	}
+	// The agents inside lists of facts: whom a message reached, who holds what a claim did not take.
+	for (const [key, field] of [["sent", "to"], ["notClaimed", "by"], ["overlaps", "owner"]] as const) {
+		const list = details[key];
+		if (Array.isArray(list)) for (const item of list) if (item && typeof item === "object") add((item as Record<string, unknown>)[field]);
 	}
 	return names;
 }
@@ -267,94 +432,214 @@ function callHeader(args: Partial<ToolParams>, theme: Theme, expanded = false): 
 	return head;
 }
 
-/** `text` cut at the first `separator`: the part before it, and the part after (none when absent). */
-function splitOnce(text: string, separator: string): [string, string | undefined] {
-	const at = text.indexOf(separator);
-	return at < 0 ? [text, undefined] : [text.slice(0, at), text.slice(at + separator.length)];
-}
-
-/** A result row: `quiet` rows are guidance written for the model, shown once expanded. */
+/** A result row: `quiet` rows are the text written for the model, shown once expanded. */
 interface Row {
 	text: string;
 	quiet?: boolean;
 }
 
-/** A claim result's line, for the human: a claim made (✓), one not made (⚠), or guidance. */
-function claimRow(line: string, theme: Theme, say: (t: string) => string, muted: (t: string) => string): Row[] {
-	const tick = theme.fg("success", "✓");
-	const warn = theme.fg("warning", "⚠");
-	// "claimed src/x — why." (the first in a context goes on: " Peers editing there …") /
-	// "claimed @cargo — why: yours until …" / "renewed @cargo: yours for …" /
-	// "queued for @cargo, held by bravo …. Not yours yet. …": what was claimed ends at the first of these.
-	const made = /^(claimed|renewed|queued for) (.*?)(?= — |: yours|, held by|, free, but|; ahead of you|\.(?: |$))/.exec(line);
-	if (made) {
-		const [, verb = "", what = ""] = made;
-		const rows: Row[] = [{ text: `${verb === "queued for" ? theme.fg("accent", "◷") : tick} ${say(`${verb} ${what}`)}` }];
-		// A lane overlap is news for the human too.
-		const [, note] = splitOnce(line, " Note: ");
-		if (note !== undefined) rows.push({ text: `${warn} ${theme.fg("warning", note.replace(/ Your checkouts are separate.*$/, ""))}` });
-		rows.push({ text: muted(line), quiet: true });
-		return rows;
-	}
-	if (/^Not claimed: /.test(line) || /another agent took/.test(line)) return [{ text: `${warn} ${muted(line)}` }];
-	return [{ text: muted(line), quiet: true }];
+/** How rows are styled: callsigns in their colours (`say`), or muted with calls dimmed (`muted`). */
+interface Paint {
+	theme: Theme;
+	say: (t: string) => string;
+	muted: (t: string) => string;
 }
 
-/** A successful result, for the human: what happened first, the model's guidance quieter below. */
-function resultLines(
-	action: string | undefined,
-	text: string,
-	names: readonly string[],
-	theme: Theme,
-): Row[] {
-	const tick = theme.fg("success", "✓");
-	const say = (t: string) => paintCallsigns(theme, t, names);
-	const muted = (t: string) => dimCalls(theme, t, (s) => paintCallsigns(theme, s, names, (x) => theme.fg("muted", x)));
-	const quiet = (lines: readonly string[]): Row[] => lines.filter((l) => l.trim()).map((l) => ({ text: muted(l), quiet: true }));
-	const [first = "", ...rest] = text.split("\n");
-	switch (action) {
-		case "board":
-		case "log":
-			return styleBoard(theme, text, [...names, ...boardCallsigns(text)], { title: true })
-				.split("\n")
-				.map((l) => ({ text: l }));
-		case "send": {
-			// "sent to bravo (idle — this wakes them)": the delivery, then what it means.
-			// The hint itself may hold a call (`telecom({ … })`), so it runs to the last parenthesis.
-			const hint = /^(.*?) \((.*)\)$/.exec(first);
-			const head = hint ? `${tick} ${say(hint[1] ?? "")}${theme.fg("muted", ` · ${hint[2]}`)}` : `${tick} ${say(first)}`;
-			return [{ text: head }, ...quiet(rest)];
-		}
-		case "ask": {
-			// "asked bravo (…) — handle ask-…": what happened, then the model's guidance, quieter.
-			// The answer arrives later, as a reply message (`render.ts`).
-			const [what, handle] = splitOnce(first, " — handle ");
-			return [{ text: `${tick} ${say(what)}${handle ? theme.fg("dim", ` · ${handle}`) : ""}` }, ...quiet(rest)];
-		}
-		case "claim":
-			return text.split("\n").flatMap((l) => claimRow(l, theme, say, muted));
-		case "release":
-		case "broadcast": {
-			// "released src/x — told bravo, …" / "broadcast to bravo — about …": the act, then detail.
-			const [head, detail] = splitOnce(first, " — ");
-			const [reached, failed] = splitOnce(head, FAILED_MARK);
-			const shown = failed === undefined ? say(head) : `${say(reached)}${theme.fg("error", head.slice(reached.length))}`;
-			return [{ text: `${tick} ${shown}${detail === undefined ? "" : theme.fg("muted", ` · ${detail}`)}` }, ...quiet(rest)];
-		}
-		case "status": {
-			// "status set · waiting for bravo. You are woken …": the task itself is in the call above
-			// (a task past the cap is shown as peers see it, "status set — peers see: …").
-			const [head, waits] = splitOnce(first, " · ");
-			const [task] = splitOnce(head, " — ");
-			const waitShort = waits?.replace(/\. You are woken.*$/, "");
-			return [
-				{ text: `${tick} ${say(task)}${waitShort ? theme.fg("warning", ` · ${waitShort}`) : ""}` },
-				...(waits && waitShort !== waits ? [{ text: muted(waits), quiet: true }] : []),
-				// "bravo waits for you", "This closes a wait cycle": news for the human as well.
-				...rest.map((l) => (/waits? for you|wait cycle/.test(l) ? { text: `${theme.fg("warning", "⚠")} ${muted(l)}` } : { text: muted(l), quiet: true })),
-			];
-		}
-		default:
-			return [{ text: `${tick} ${say(first)}` }, ...quiet(rest)];
+/** "✓ claimed src/x.ts": something done. */
+function done({ theme, say }: Paint, text: string): Row {
+	return { text: `${theme.fg("success", "✓")} ${say(text)}` };
+}
+
+/** "⚠ …": news the human should see folded, already styled. */
+function warned(theme: Theme, styled: string): Row {
+	return { text: `${theme.fg("warning", "⚠")} ${styled}` };
+}
+
+/** The paths a call names, trimmed, without blanks (as `actions.ts` reads them). */
+function argPaths(args: Partial<ToolParams> | undefined): string[] {
+	return (args?.paths ?? []).map((p) => p.trim()).filter(Boolean);
+}
+
+/**
+ * A successful result, for the human: what happened, drawn from its `details`, then the text written
+ * for the model, word for word and quieter, once expanded. The text is never parsed, so the model's
+ * wording can change without the view noticing. A result saved by an older telecom carries no facts
+ * to draw (`factRows` returns null): its text is shown as it is.
+ */
+function resultRows(args: Partial<ToolParams> | undefined, text: string, details: Record<string, unknown>, names: readonly string[], theme: Theme): Row[] {
+	const paint: Paint = {
+		theme,
+		say: (t) => paintCallsigns(theme, t, names),
+		muted: (t) => dimCalls(theme, t, (s) => paintCallsigns(theme, s, names, (x) => theme.fg("muted", x))),
+	};
+	// A board or a log is the answer the call asked for: its text is the view, styled as a panel.
+	if (args?.action === "board" || args?.action === "log") {
+		return styleBoard(theme, text, [...names, ...boardCallsigns(text)], { title: true })
+			.split("\n")
+			.map((l) => ({ text: l }));
 	}
+	const facts = factRows(args, details, paint);
+	const told = text
+		.split("\n")
+		.filter((l) => l.trim())
+		.map((l) => ({ text: paint.muted(l), quiet: facts !== null }));
+	return [...(facts ?? []), ...told];
+}
+
+/** What a result says happened, from its facts; null when it carries none (an older telecom wrote it). */
+function factRows(args: Partial<ToolParams> | undefined, details: Record<string, unknown>, paint: Paint): Row[] | null {
+	switch (args?.action) {
+		case "send":
+			return sentRows(details, paint, "");
+		case "ask":
+			return askRows(details, paint);
+		case "reply":
+			// No ask was waiting (or the handle was this agent's own ask), so it went as a message.
+			if (details.asMessage === true) return sentRows(details, paint, " as a message");
+			return typeof details.to === "string" ? [done(paint, `replied to ${details.to}`)] : null;
+		case "broadcast":
+			return broadcastRows(details, argPaths(args), paint);
+		case "status":
+			return statusRows(details, paint);
+		case "claim":
+			return claimRows(details, paint);
+		case "release":
+			return releaseRows(details, argPaths(args), paint);
+		default:
+			return null;
+	}
+}
+
+/** "bravo", or `bravo, which claims "src/db/**"` for an agent found by path. */
+function reachedName(reached: Reached): string {
+	return reached.via ? `${reached.to}, which ${reached.via}` : reached.to;
+}
+
+/** "✓ sent to bravo · idle — this wakes them": whom a message reached, and when each reads it. */
+function sentRows(details: Record<string, unknown>, paint: Paint, how: string): Row[] | null {
+	if (!Array.isArray(details.sent)) return null;
+	const { sent, to } = details as unknown as SendDetails;
+	const [only] = sent;
+	if (only && sent.length === 1 && to !== undefined) {
+		return [{ text: `${paint.theme.fg("success", "✓")} ${paint.say(`sent to ${reachedName(only)}${how}`)}${paint.theme.fg("muted", ` · ${only.hint}`)}` }];
+	}
+	return [done(paint, `sent to ${sent.map((r) => `${reachedName(r)} (${r.hint})`).join("; ")}${how}`)];
+}
+
+/** "✓ asked bravo (idle — this wakes them) · ask-…". The answer arrives later, as a reply message (`render.ts`). */
+function askRows(details: Record<string, unknown>, paint: Paint): Row[] | null {
+	if (typeof details.hint !== "string") return null;
+	const ask = details as unknown as AskDetails;
+	return [{ text: `${paint.theme.fg("success", "✓")} ${paint.say(`asked ${reachedName(ask)} (${ask.hint})`)}${paint.theme.fg("dim", ` · ${ask.askId}`)}` }];
+}
+
+/** "✓ broadcast to bravo (failed: delta) · about src/db: …": who got it, and when, for a focused one. */
+function broadcastRows(details: Record<string, unknown>, about: readonly string[], { theme, say }: Paint): Row[] | null {
+	if (!Array.isArray(details.reached) || !Array.isArray(details.failed)) return null;
+	const { reached, failed } = details as unknown as BroadcastDetails;
+	const missed = failed.length > 0 ? theme.fg("error", `${FAILED_MARK}${failed.join(", ")})`) : "";
+	const where = about.length > 0 ? theme.fg("muted", ` · about ${about.join(", ")}: agents working there get it now, the rest at their next prompt`) : "";
+	return [{ text: `${theme.fg("success", "✓")} ${say(`broadcast to ${reached.join(", ") || "nobody"}`)}${missed}${where}` }];
+}
+
+/**
+ * "✓ status set · waiting for bravo". The task itself is in the call above (it is never said back),
+ * and who waits for this agent, or a wait cycle it closes, is news for the human as well.
+ */
+function statusRows(details: Record<string, unknown>, paint: Paint): Row[] | null {
+	const status = details as unknown as StatusDetails;
+	if (status.task !== "set" && status.task !== "unchanged" && status.task !== "read") return null;
+	const { theme, muted } = paint;
+	const waitingFor = (status.waitingFor ?? []).join(", ");
+	const head =
+		status.task === "set"
+			? "status set"
+			: status.task === "unchanged"
+				? "task unchanged"
+				: `your task as peers see it: ${status.current ?? "(none)"}${waitingFor ? `; waiting for ${waitingFor}` : ""}`;
+	const waits =
+		status.waits === "declared"
+			? `waiting for ${waitingFor}`
+			: status.waits === "kept"
+				? `still waiting for ${waitingFor}`
+				: status.waits === "cleared"
+					? "no longer waiting for anyone"
+					: "";
+	const rows: Row[] = [{ text: `${theme.fg("success", "✓")} ${paint.say(head)}${waits ? theme.fg("warning", ` · ${waits}`) : ""}` }];
+	const waiters = status.waiters ?? [];
+	if (waiters.length > 0) rows.push(warned(theme, muted(`${waiters.join(", ")} ${waiters.length === 1 ? "waits" : "wait"} for you.`)));
+	if (status.cycle?.length) rows.push(warned(theme, muted(`This closes a wait cycle: ${status.cycle.join(" → ")}.`)));
+	return rows;
+}
+
+/** A claim's result: what it took (✓), what it waits in line for (◷), and what it did not take (⚠). */
+function claimRows(details: Record<string, unknown>, paint: Paint): Row[] | null {
+	if (!Array.isArray(details.claimed)) return null;
+	const claim = details as unknown as ClaimDetails;
+	const { theme, muted } = paint;
+	const rows: Row[] = [];
+	if (claim.claimed.length > 0) {
+		rows.push(done(paint, `claimed ${claim.claimed.join(", ")}`));
+		// A lane overlap is news for the human too; the model is told it with the paths claimed.
+		if (claim.overlaps?.length) rows.push(warned(theme, theme.fg("warning", `${laneOverlapText(claim.overlaps)}.`)));
+	}
+	if (claim.taken?.length) rows.push(done(paint, `claimed ${claim.taken.join(", ")}`));
+	if (claim.renewed?.length) rows.push(done(paint, `renewed ${claim.renewed.join(", ")}`));
+	const lost = claim.lost ?? [];
+	if (lost.length > 0) {
+		rows.push(warned(theme, muted(`${lost.join(", ")}: another agent took ${lost.length === 1 ? "it" : "them"} at the same moment, first. You are first in line, and woken when it frees.`)));
+	}
+	for (const name of claim.queued ?? []) rows.push({ text: `${theme.fg("accent", "◷")} ${paint.say(`queued for ${name}`)}` });
+	rows.push(...refusalRows(claim.notClaimed ?? [], paint));
+	return rows;
+}
+
+/**
+ * Why patterns were not claimed, by kind, as the human reads it: the fact only. What to do next is
+ * the model's to read, in the text below once expanded.
+ */
+const REFUSED: ReadonlyArray<readonly [ClaimRefusal["why"], (patterns: readonly string[]) => string]> = [
+	["left-free", (p) => `${p.join(", ")} ${p.length === 1 ? "was" : "were"} left free: with queue: false, locks are taken together or not at all`],
+	["cap", (p) => `${p.join(", ")}: you hold as many claims as one session may`],
+	["line-full", (p) => `${p.join(", ")}: you are in line for as many locks as one session may`],
+	["covers-checkout", (p) => `${p.join(", ")} ${p.length === 1 ? "overlaps" : "overlap"} a checkout of this repository`],
+	["glob-name", (p) => `${p.join(", ")}: a folder or file on the way has *, ?, [ or { in its name`],
+	["lock-name", (p) => `${p.map((n) => JSON.stringify(n)).join(", ")} ${p.length === 1 ? "is not a lock name" : "are not lock names"}`],
+	["negated", (p) => `${p.join(", ")}: a claim cannot exclude paths`],
+];
+
+/** "⚠ Not claimed: …", a row per kind of reason. */
+function refusalRows(refusals: readonly ClaimRefusal[], { theme, muted }: Paint): Row[] {
+	const of = (...why: ReadonlyArray<ClaimRefusal["why"]>) => refusals.filter((r) => why.includes(r.why));
+	const reasons: string[] = [];
+	const claimed = of("claimed");
+	if (claimed.length > 0) reasons.push(claimed.map((r) => overlapClause(r.pattern, r.by ?? "", r.theirs ?? "", r.note)).join("; "));
+	const locked = of("held", "first-in-line");
+	if (locked.length > 0) {
+		reasons.push(locked.map((r) => (r.why === "held" ? `${r.pattern} is held by ${r.by}` : `${r.pattern} is free, but ${r.by} is first in line for it`)).join("; "));
+	}
+	for (const [why, say] of REFUSED) {
+		const patterns = of(why).map((r) => r.pattern);
+		if (patterns.length > 0) reasons.push(say(patterns));
+	}
+	return reasons.map((reason) => warned(theme, muted(`Not claimed: ${reason}.`)));
+}
+
+/** "✓ released src/x · told bravo, who had been waiting", or that nothing was held to release. */
+function releaseRows(details: Record<string, unknown>, asked: readonly string[], paint: Paint): Row[] | null {
+	if (!Array.isArray(details.claims) || !Array.isArray(details.released)) return null;
+	const release = details as unknown as ReleaseDetails;
+	const { theme, say } = paint;
+	const released = release.released.length > 0 ? `released ${release.released.join(", ")}` : "";
+	const left = release.leftQueue?.length ? `left the queue for ${release.leftQueue.join(", ")}` : "";
+	if (!released && !left) {
+		// Only locks can be not held without a refusal, and lock names are lower case (`resourceKey`).
+		const what = release.claims.length === 0 ? "you hold no claims" : `you do not hold ${asked.map((p) => p.toLowerCase()).join(", ")}`;
+		return [{ text: `${theme.fg("success", "✓")} ${say(what)}${theme.fg("muted", " · nothing to release")}` }];
+	}
+	const told = release.told ?? [];
+	if (told.length > 0) {
+		return [{ text: `${theme.fg("success", "✓")} ${say(released)}${theme.fg("muted", ` · told ${told.join(", ")}, who had been waiting${left ? `; ${left}` : ""}`)}` }];
+	}
+	return [done(paint, [released, left].filter(Boolean).join("; "))];
 }

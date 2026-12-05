@@ -75,6 +75,424 @@ function callsAfter(entries, i, max, withinMs = Number.POSITIVE_INFINITY) {
 
 const telecom = (calls, action) => calls.filter((c) => c.name === "telecom" && (!action || c.args.action === action));
 
+// ---------------------------------------------------------------- code mode
+
+/**
+ * Tools whose script calls telecom as `tools.telecom({ … })`: those calls are neither `telecom` tool
+ * calls nor results, so the measures read from those miss them. Where a measure needs only a call's
+ * arguments, they are read from the script as written (never run); its result is mixed into the
+ * script's other output, so no outcome is read. A call in a loop counts once.
+ */
+const CODE_MODE = new Set(["codemode"]);
+/** A value a script computes (a variable, a call, a template with `${}`): read as unknown. */
+const UNKNOWN = Symbol("unknown");
+const SPACE = /(?:\s|\/\/[^\n]*|\/\*[^]*?\*\/)*/y;
+const IDENT = /[A-Za-z_$][\w$]*/y;
+const NUMBER = /-?(?:\d[\d_]*(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/y;
+const WORD = /(?:true|false|null|undefined)(?![\w$])/y;
+const WORDS = { true: true, false: false, null: null, undefined };
+const ESCAPES = { n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", v: "\v", 0: "\0" };
+
+/** The JavaScript literal at `src[from]`, with UNKNOWN for each part the script computes. */
+function literalAt(src, from) {
+	let i = from;
+	const skip = () => {
+		SPACE.lastIndex = i;
+		SPACE.exec(src);
+		i = SPACE.lastIndex;
+	};
+	const take = (re) => {
+		re.lastIndex = i;
+		const m = re.exec(src);
+		if (m) i = re.lastIndex;
+		return m?.[0];
+	};
+	/** Past an expression, up to the `,` or closing bracket that ends it. */
+	const skipExpression = () => {
+		let depth = 0;
+		while (i < src.length) {
+			const c = src[i];
+			if (c === '"' || c === "'" || c === "`") {
+				string();
+				continue;
+			}
+			if ("([{".includes(c)) depth++;
+			else if (")]}".includes(c)) {
+				if (depth === 0) return;
+				depth--;
+			} else if (c === "," && depth === 0) return;
+			i++;
+		}
+	};
+	const string = () => {
+		const quote = src[i++];
+		let out = "";
+		let computed = false;
+		while (i < src.length && src[i] !== quote) {
+			const c = src[i++];
+			if (c === "\\") {
+				const e = src[i++] ?? "";
+				const hex = e === "u" ? /^(?:\{([\da-fA-F]{1,6})\}|([\da-fA-F]{4}))/.exec(src.slice(i, i + 8)) : null;
+				if (hex) {
+					out += String.fromCodePoint(Number.parseInt(hex[1] ?? hex[2], 16));
+					i += hex[0].length;
+				} else if (e !== "\n") out += ESCAPES[e] ?? e;
+				continue;
+			}
+			if (quote === "`" && c === "$" && src[i] === "{") {
+				computed = true;
+				i++;
+				skipExpression();
+				i++;
+				continue;
+			}
+			out += c;
+		}
+		i++;
+		return computed ? UNKNOWN : out;
+	};
+	/** A literal followed by more of an expression (`"a" + b`) is computed. */
+	const ended = (value) => {
+		skip();
+		if (i >= src.length || ",)]}".includes(src[i])) return value;
+		skipExpression();
+		return UNKNOWN;
+	};
+	const value = (depth) => {
+		skip();
+		const c = src[i];
+		if (c === "{" && depth < 8) {
+			i++;
+			const out = {};
+			for (;;) {
+				skip();
+				const start = i;
+				if (i >= src.length) return UNKNOWN;
+				if (src[i] === "}") {
+					i++;
+					return ended(out);
+				}
+				if (src.startsWith("...", i)) {
+					i += 3;
+					skipExpression();
+				} else {
+					const key = src[i] === '"' || src[i] === "'" ? string() : take(IDENT);
+					skip();
+					if (typeof key !== "string") skipExpression();
+					else if (src[i] === ":") {
+						i++;
+						out[key] = value(depth + 1);
+					} else if (src[i] === "," || src[i] === "}") out[key] = UNKNOWN;
+					else skipExpression();
+				}
+				skip();
+				if (src[i] === ",") i++;
+				else if (src[i] !== "}" || i === start) return UNKNOWN;
+			}
+		}
+		if (c === "[" && depth < 8) {
+			i++;
+			const out = [];
+			for (;;) {
+				skip();
+				const start = i;
+				if (i >= src.length) return UNKNOWN;
+				if (src[i] === "]") {
+					i++;
+					return ended(out);
+				}
+				if (src.startsWith("...", i)) {
+					i += 3;
+					skipExpression();
+					out.push(UNKNOWN);
+				} else out.push(value(depth + 1));
+				skip();
+				if (src[i] === ",") i++;
+				else if (src[i] !== "]" || i === start) return UNKNOWN;
+			}
+		}
+		if (c === '"' || c === "'" || c === "`") return ended(string());
+		const word = take(WORD);
+		if (word !== undefined) return ended(WORDS[word]);
+		const number = take(NUMBER);
+		if (number !== undefined) return ended(Number(number.replaceAll("_", "")));
+		skipExpression();
+		return UNKNOWN;
+	};
+	return value(0);
+}
+
+/** The telecom calls a code-mode script makes: each one's arguments as written, or null when they
+ *  are not an object literal with a written-out action. */
+function scriptCalls(part) {
+	if (!CODE_MODE.has(part.name)) return [];
+	const out = [];
+	for (const code of Object.values(part.arguments ?? {})) {
+		if (typeof code !== "string") continue;
+		for (const m of code.matchAll(/\btools\s*\.\s*telecom\s*\(/g)) {
+			const args = literalAt(code, m.index + m[0].length);
+			out.push(args && typeof args === "object" && !Array.isArray(args) && typeof args.action === "string" ? args : null);
+		}
+	}
+	return out;
+}
+
+/** A tool call as work: telecom (a `telecom` call, or a script that calls only telecom), or other. */
+function callKind(part) {
+	if (part.name === "telecom") return "telecom";
+	if (!CODE_MODE.has(part.name)) return "other";
+	const used = new Set();
+	for (const code of Object.values(part.arguments ?? {})) {
+		if (typeof code === "string") for (const m of code.matchAll(/\btools\s*\.\s*(\w+)\s*\(/g)) used.add(m[1]);
+	}
+	return used.size > 0 && [...used].every((t) => t === "telecom") ? "telecom" : "other";
+}
+
+/** The arguments of every telecom call in a tool call: its own, or those its script writes out. */
+const telecomArgs = (part) => (part.name === "telecom" ? [part.arguments ?? {}] : scriptCalls(part).filter(Boolean));
+
+// ---------------------------------------------------------------- runs
+
+/** How long after a wake-up the run it started must have replied, to count as that run. */
+const RUN_START_MS = 10 * 60_000;
+
+/** Was the agent between runs when entry `i` arrived: its last message ended a run? */
+function idleAt(entries, i) {
+	for (let j = i - 1; j >= 0; j--) {
+		const role = entries[j].message?.role;
+		if (role === "user" || role === "toolResult") return false;
+		if (role === "assistant") return entries[j].message.stopReason !== "toolUse";
+	}
+	return true;
+}
+
+/**
+ * The run that began after entry `i` (its first reply within `RUN_START_MS`, before any human
+ * prompt): its tool calls until it ended, and whether other telecom messages that can start a run
+ * came in the same idle gap (then the run answers them as well). Null when no run began.
+ */
+function runAfter(entries, i) {
+	const calls = [];
+	let started = false;
+	let company = false;
+	for (let j = i - 1; j >= 0 && !entries[j].message; j--) if (WAKERS.has(entries[j].customType)) company = true;
+	for (let j = i + 1; j < entries.length; j++) {
+		const entry = entries[j];
+		if (!started && WAKERS.has(entry.customType)) company = true;
+		const message = entry.message;
+		if (!message || message.role === "toolResult") continue;
+		if (message.role !== "assistant") break;
+		if (!started && at(entry) - at(entries[i]) > RUN_START_MS) break;
+		started = true;
+		for (const part of message.content ?? []) if (part.type === "toolCall") calls.push(part);
+		if (message.stopReason !== "toolUse") break;
+	}
+	return started ? { calls, company } : null;
+}
+
+/** Telecom messages that can start a run: messages and wait news, asks, answers, lock handoffs. */
+const WAKERS = new Set(["telecom-message", "telecom-ask", "telecom-reply", "telecom-claim"]);
+
+/** The bold `**📡 …**` heads of a telecom message, one per line that starts with one. */
+function headsOf(content) {
+	const heads = [];
+	for (const line of content.split("\n")) {
+		const m = /^\*\*📡 (.*)\*\*\s*$/.exec(line) ?? /^\*\*📡 (.*?)\*\*/.exec(line);
+		if (m) heads.push(m[1]);
+	}
+	return heads;
+}
+
+/**
+ * News of a teammate a declared wait is on (`waiting.ts`), as every telecom version worded it. Two
+ * kinds are gone: a new task woke the waiter before 0.5.1, and 0.6–0.8 ended a wait by a guess.
+ */
+const WAIT_NEWS = [
+	["finished", /^.+? finished its run\b.* — you were waiting for them$/],
+	["left", /^.+? left — you were waiting for them$/],
+	["newTask", /^.+? is now on: .* — you were waiting for them$/],
+	["idle", /^.+? has been idle for .* while you wait for it\./],
+	["unread", /^.+? has not acted on a message it got .* while you wait for it/],
+	["cycle", /^Wait cycle(?: stalled)?: /],
+	["guessed", /^Your wait on .+ ended$/],
+];
+
+/** Declared waits in one session: the calls that declare, clear and end them, telecom's news of an
+ *  awaited teammate, and what an idle agent did in the run a teammate's finished run started. */
+function auditWaits(entries, results) {
+	const w = sum.waits;
+	let declared = false;
+	let set = "";
+	for (let i = 0; i < entries.length; i++) {
+		const e = entries[i];
+		if (e.message?.role === "assistant") {
+			for (const part of e.message.content ?? []) {
+				if (part.type !== "toolCall") continue;
+				if (part.name !== "telecom") {
+					const scripted = scriptCalls(part);
+					sum.code.calls += scripted.length;
+					sum.code.unread += scripted.filter((args) => !args).length;
+					for (const args of scripted) {
+						if (args?.action === "status" && Array.isArray(args.waitingFor)) {
+							if (args.waitingFor.length > 0) w.declared.code++;
+							else w.cleared.code++;
+						}
+						if ((args?.action === "send" || args?.action === "reply") && args.unblocks === true) w.unblocks.code++;
+					}
+					continue;
+				}
+				const args = part.arguments ?? {};
+				const result = results.get(part.id);
+				const refused = result?.isError === true;
+				if (args.action === "status" && Array.isArray(args.waitingFor)) {
+					const names = [...new Set(args.waitingFor.map((n) => String(n).trim().toLowerCase()).filter(Boolean))].sort().join(",");
+					if (!names) {
+						w.cleared.n++;
+						if (!refused) set = "";
+						continue;
+					}
+					declared = true;
+					w.declared.n++;
+					if (refused) w.declared.refused++;
+					else if (names !== set) w.declared.changed++;
+					if (!refused) set = names;
+					if (result && /closes a wait cycle/.test(textOf(result))) w.declared.cycle++;
+				}
+				if ((args.action === "send" || args.action === "reply") && args.unblocks === true) {
+					w.unblocks[args.action]++;
+					if (refused) w.unblocks.refused++;
+				}
+			}
+			continue;
+		}
+		if (e.type !== "custom_message" || typeof e.content !== "string" || !String(e.customType).startsWith("telecom-")) continue;
+		if (e.customType === "telecom-message" && e.content.includes("\n\n(Still waiting for ")) w.news.stillWaiting++;
+		if (e.customType === "telecom-claim" && /\bYour wait on .+? ended with it\./.test(e.content)) w.news.handoff++;
+		if (e.customType !== "telecom-message") continue;
+		const heads = headsOf(e.content);
+		const kinds = heads.flatMap((h) => WAIT_NEWS.find(([, re]) => re.test(h))?.[0] ?? []);
+		for (const kind of kinds) w.news[kind]++;
+		if (!kinds.includes("finished")) continue;
+		const finished = heads.flatMap((h) => /^(\S+) finished its run\b/.exec(h)?.[1].toLowerCase() ?? []);
+		// A teammate this agent waits for finished its run: did the run it woke the agent for do work?
+		const r = w.woken;
+		r.messages++;
+		if (!idleAt(entries, i)) {
+			r.steered++;
+			continue;
+		}
+		r.idle++;
+		if (/wake-ups in the last minute was reached|wake-ups are off/.test(e.content)) {
+			r.limited++;
+			continue;
+		}
+		const run = runAfter(entries, i);
+		if (!run) {
+			r.noRun++;
+			continue;
+		}
+		const work = run.calls.map(callKind);
+		if (work.length === 0) r.none++;
+		else if (work.every((k) => k === "telecom")) r.telecomOnly++;
+		else r.other++;
+		// The wait as the run left it: its last status naming whom it waits for. Without one, the wait
+		// stands, since nothing but such a call (or a message marked unblocks, a handoff, a departure)
+		// ends it.
+		const last = run.calls.flatMap((p) => telecomArgs(p)).filter((a) => a.action === "status" && Array.isArray(a.waitingFor)).at(-1);
+		const names = last ? last.waitingFor.filter((n) => typeof n === "string").map((n) => n.trim().toLowerCase()) : [];
+		if (!last || names.length < last.waitingFor.length) r.waitKept++;
+		else if (finished.some((n) => names.includes(n))) r.waitAgain++;
+		else r.waitDropped++;
+		if (run.company) r.company++;
+		r.sizes.push(run.calls.length);
+	}
+	if (declared) w.sessions++;
+}
+
+/** Locks in one session: what each lock claim got, locks handed on from a line, and races lost. */
+function auditLocks(entries, calls) {
+	const l = sum.lockUse;
+	const lower = (list) => (Array.isArray(list) ? list.map((x) => String(x).trim().toLowerCase()) : []);
+	let used = false;
+	for (const e of entries) {
+		const message = e.message;
+		if (message?.role === "assistant") {
+			for (const part of message.content ?? []) {
+				if (part.type !== "toolCall") continue;
+				for (const args of scriptCalls(part)) {
+					const locks = args?.action === "claim" && Array.isArray(args.paths) ? args.paths.filter((p) => typeof p === "string" && isLock(p)) : [];
+					if (locks.length === 0) continue;
+					l.code.calls++;
+					l.code.items += locks.length;
+				}
+			}
+			continue;
+		}
+		if (message?.role === "toolResult" && message.toolName === "telecom") {
+			const args = calls.get(message.toolCallId) ?? {};
+			const locks = args.action === "claim" && Array.isArray(args.paths) ? [...new Set(lower(args.paths.filter(isLock)))] : [];
+			if (locks.length === 0) continue;
+			used = true;
+			l.calls++;
+			l.items += locks.length;
+			const d = message.details ?? {};
+			const text = textOf(message);
+			const listed = (re) => [...text.matchAll(re)].flatMap((m) => lower(m[1].split(", ")));
+			const lost = [...lower(d.lost), ...listed(/(?:^|\n)([^\n:]+): another agent took (?:it|them) at the same moment, first/g)];
+			const queued = lower(d.queued);
+			const refused = lower(d.refused);
+			const claims = Array.isArray(d.claims) ? lower(d.claims) : null;
+			const renewed = listed(/(?:^|\n)renewed ([^\n:]+):/g);
+			for (const lock of locks) {
+				if (lost.includes(lock)) l.lost++;
+				else if (queued.includes(lock)) l.queued++;
+				else if (message.isError || refused.includes(lock) || (claims && !claims.includes(lock))) l.refused++;
+				else if (renewed.includes(lock)) l.renewed++;
+				else l.taken++;
+			}
+			continue;
+		}
+		if (e.customType !== "telecom-claim" || typeof e.content !== "string") continue;
+		for (const head of headsOf(e.content)) {
+			const handed = /^@\S+ is yours now \((.*)\)$/.exec(head);
+			if (handed) {
+				l.handed++;
+				const how = /released it$/.test(handed[1])
+					? "released"
+					: /claim on it expired$/.test(handed[1])
+						? "expired"
+						: / left$/.test(handed[1])
+							? "left"
+							: handed[1] === "it was free"
+								? "free"
+								: "other";
+				l.how[how] = (l.how[how] ?? 0) + 1;
+			}
+			if (/^@\S+ is not yours after all: /.test(head)) l.afterAll++;
+		}
+	}
+	if (used) l.sessions++;
+}
+
+/**
+ * Tasks taken from prompts, as the session kept them (`telecom-task`): a session's first, and each
+ * one that replaced an earlier task. How long each stood until the next, and whether the next was
+ * a status set on purpose. Entries are written when a run ends and on the 15 s heartbeat, so a
+ * prompt's task replaced within its first seconds never shows.
+ */
+function auditPromptTasks(entries) {
+	const tasks = entries.filter((e) => e.customType === "telecom-task" && typeof e.data?.at === "number").map((e) => e.data);
+	let end = 0;
+	for (const e of entries) if (at(e) > end) end = at(e);
+	tasks.forEach((task, k) => {
+		if (task.explicit) return;
+		const before = tasks[k - 1];
+		const next = tasks[k + 1];
+		const record = { session: sum.sessions, stood: ((next?.at ?? end) - task.at) / 60_000, next: next ? (next.explicit ? "status" : "prompt") : null };
+		(before ? (before.explicit ? sum.promptTasks.afterStatus : sum.promptTasks.afterPrompt) : sum.promptTasks.first).push(record);
+	});
+}
+
 const REFUSALS = [
 	["a lock held, claimed with queue: false", /is held by .* since/],
 	["a lock free, with a line ahead (queue: false)", /is free, but .* is first in line/],
@@ -99,6 +517,17 @@ const sum = {
 	stale: { hinted: {}, plain: { n: 0, followed: 0 } },
 	locks: { several: 0, partial: 0, undone: 0 },
 	unheld: 0,
+	code: { calls: 0, unread: 0 },
+	waits: {
+		sessions: 0,
+		declared: { n: 0, refused: 0, changed: 0, cycle: 0, code: 0 },
+		cleared: { n: 0, code: 0 },
+		unblocks: { send: 0, reply: 0, refused: 0, code: 0 },
+		news: { finished: 0, left: 0, newTask: 0, idle: 0, unread: 0, cycle: 0, guessed: 0, handoff: 0, stillWaiting: 0 },
+		woken: { messages: 0, steered: 0, idle: 0, limited: 0, noRun: 0, none: 0, telecomOnly: 0, other: 0, waitKept: 0, waitAgain: 0, waitDropped: 0, company: 0, sizes: [] },
+	},
+	lockUse: { sessions: 0, calls: 0, items: 0, taken: 0, renewed: 0, queued: 0, refused: 0, lost: 0, code: { calls: 0, items: 0 }, handed: 0, how: {}, afterAll: 0 },
+	promptTasks: { first: [], afterStatus: [], afterPrompt: [] },
 };
 
 const HINT = /Peers still see your task as [^\n]*?\(set (?:(\d+)d )?(?:(\d+)h )?(?:(\d+)m)?/;
@@ -202,6 +631,12 @@ for (const file of sessionFiles()) {
 		const undone = telecom(callsAfter(entries, i, 60, 300_000), "release").some((c) => !c.args.paths || c.args.paths.some((p) => taken.includes(String(p).toLowerCase())));
 		if (undone) sum.locks.undone++;
 	}
+
+	const results = new Map();
+	for (const e of entries) if (e.message?.role === "toolResult" && e.message.toolName === "telecom") results.set(e.message.toolCallId, e.message);
+	auditWaits(entries, results);
+	auditLocks(entries, calls);
+	auditPromptTasks(entries);
 }
 
 if (sum.sessions === 0) {
@@ -218,12 +653,28 @@ for (const [action, n] of Object.entries(sum.actions).sort((a, b) => b[1] - a[1]
 line("refused", `${sum.refused} (${pct(sum.refused, sum.calls)})`);
 for (const [kind, n] of Object.entries(sum.refusals).sort((a, b) => b[1] - a[1])) line(`  ${kind}`, n);
 line("  of those, a release of a lock no longer held", sum.unheld);
+line("telecom calls in code-mode scripts (not counted above)", sum.code.calls);
+line("  their arguments not written out in the script", sum.code.unread);
 
 const over = sum.tasks.overwritten;
 console.log("\ntasks (as each session kept them)");
 line("task entries, set on purpose", `${sum.tasks.entries}, ${sum.tasks.explicit} (${pct(sum.tasks.explicit, sum.tasks.entries)})`);
 line("a status replaced by a prompt", over.length ? `${over.length} (after ${Math.round(Math.min(...over))}–${Math.round(Math.max(...over))} min, median ${Math.round(median(over))})` : 0);
 line("tasks taken from prompts after one", sum.tasks.inferredAfter);
+/** Tasks taken from prompts: how many, how long each stood until the next task, and what that was. */
+function promptTaskLines(label, records) {
+	const ended = records.filter((r) => r.next !== null);
+	const status = (within) => ended.filter((r) => r.next === "status" && r.stood <= within).length;
+	line(label, `${records.length}, ${new Set(records.map((r) => r.session)).size}`);
+	if (records.length === 0) return;
+	const stood = ended.length ? `${Math.round(median(ended.map((r) => r.stood)))} min` : "–";
+	line("  stood until the next task, median", `${stood} (${records.length - ended.length} stood to the session's end)`);
+	line("  then a status within 5 min / within 30 min / later", `${status(5)} / ${status(30) - status(5)} / ${ended.filter((r) => r.next === "status").length - status(30)}`);
+	line("  then another prompt's task", ended.filter((r) => r.next === "prompt").length);
+}
+promptTaskLines("a session's first task taken from a prompt, sessions", sum.promptTasks.first);
+promptTaskLines("a prompt's task replacing a status, sessions", sum.promptTasks.afterStatus);
+promptTaskLines("a prompt's task replacing a prompt's, sessions", sum.promptTasks.afterPrompt);
 
 console.log("\nasks");
 line("asks, naming several agents (refused)", `${sum.asks.total}, ${sum.asks.several}`);
@@ -241,3 +692,45 @@ for (const bucket of ["under 5 min", "5–15 min", "15–60 min", "over an hour"
 line("claims for several locks", sum.locks.several);
 line("  took some while in line for the rest", sum.locks.partial);
 line("  and released what they took within 5 min", `${sum.locks.undone} (${pct(sum.locks.undone, sum.locks.partial)})`);
+
+const lockUse = sum.lockUse;
+const code = (n, what = "") => (n ? ` (+${n}${what} in code mode)` : "");
+console.log("\nlocks (claims naming an @lock)");
+line("claim calls, lock items, sessions", `${lockUse.calls}, ${lockUse.items}, ${lockUse.sessions}${code(lockUse.code.items, " items")}`);
+line("  taken at once", `${lockUse.taken} (${pct(lockUse.taken, lockUse.items)})`);
+line("  renewed (already held)", `${lockUse.renewed} (${pct(lockUse.renewed, lockUse.items)})`);
+line("  queued behind a holder", `${lockUse.queued} (${pct(lockUse.queued, lockUse.items)})`);
+line("  refused", `${lockUse.refused} (${pct(lockUse.refused, lockUse.items)})`);
+line("  lost a race in the claim itself", lockUse.lost);
+line("handed on from the line (\"is yours now\")", lockUse.handed);
+line("  holder released it / left / its claim expired / free", ["released", "left", "expired", "free"].map((k) => lockUse.how[k] ?? 0).join(" / ") + (lockUse.how.other ? ` (other: ${lockUse.how.other})` : ""));
+line("told \"not yours after all\" (a race lost after the take)", lockUse.afterAll);
+const takes = lockUse.taken + lockUse.handed;
+line("races lost, per lock taken (at once or from the line)", `${lockUse.lost + lockUse.afterAll} of ${takes} (${takes ? ((100 * (lockUse.lost + lockUse.afterAll)) / takes).toFixed(2) : "–"}%)`);
+
+const waits = sum.waits;
+const woken = waits.woken;
+console.log("\ndeclared waits");
+line("status calls declaring a wait (waitingFor), sessions", `${waits.declared.n}, ${waits.sessions}${code(waits.declared.code)}`);
+line("  refused", waits.declared.refused);
+line("  naming a set unlike the session's previous declaration", waits.declared.changed);
+line("  told the wait closes a cycle", waits.declared.cycle);
+line("status calls clearing waits (waitingFor: [])", `${waits.cleared.n}${code(waits.cleared.code)}`);
+line("send / reply marked unblocks: true (refused)", `${waits.unblocks.send} / ${waits.unblocks.reply} (${waits.unblocks.refused})${code(waits.unblocks.code)}`);
+line("news of an awaited teammate: it finished its run", waits.news.finished);
+line("  it left", waits.news.left);
+line("  it is idle 30 min / has not acted on a message", `${waits.news.idle} / ${waits.news.unread}`);
+line("  wait cycle stalled", waits.news.cycle);
+line("  it set a new task (before 0.5.1)", waits.news.newTask);
+line("  your wait ended, by a guess (0.6–0.8)", waits.news.guessed);
+line("  a lock handoff ended the wait", waits.news.handoff);
+line("  its message ended no wait (\"Still waiting for\" line)", waits.news.stillWaiting);
+line("\"finished its run\" messages: mid-run (steered) / idle", `${woken.messages}: ${woken.steered} / ${woken.idle}`);
+line("  idle: no run (wake limit / none within 10 min)", `${woken.limited} / ${woken.noRun}`);
+const runs = woken.none + woken.telecomOnly + woken.other;
+const shares = (...counts) => `${counts.join(" / ")} (${counts.map((n) => pct(n, runs)).join(" / ")})`;
+line("  runs: no tool call / telecom calls only / other tools", shares(woken.none, woken.telecomOnly, woken.other));
+// Waits for whoever finished (waitingFor names it), dropped it (names others, or []), or no call.
+line("  then the wait: on it again / dropped / left as it was", shares(woken.waitAgain, woken.waitDropped, woken.waitKept));
+line("  other telecom messages came in the same idle gap", `${woken.company} (${pct(woken.company, runs)})`);
+line("  tool calls in the run, median", runs ? median(woken.sizes) : "–");

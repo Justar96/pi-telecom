@@ -67,8 +67,8 @@ export interface Waiting {
 	 *  without, it stays until the agent clears it. */
 	heard(id: string, unblocks: boolean): void;
 	/** The agent declared whom it waits for: note how each looks now, so a change is news. Returns
-	 *  a warning when the declaration closes a wait cycle. */
-	declare(peers: readonly Presence[]): string | null;
+	 *  a warning when the declaration closes a wait cycle, with the callsigns round it. */
+	declare(peers: readonly Presence[]): { text: string; cycle: string[] } | null;
 	/** Give up the locks a rival took first, judged on `read` (a fresh read); returns their names.
 	 *  The caller tells the model: this is the claim being made. */
 	settleRaces(read: readonly Presence[]): string[];
@@ -351,16 +351,16 @@ export function createWaiting(rt: Runtime): Waiting {
 		return { key, text: `${peer.callsign} has been idle for ${elapsed(idleFrom, now)} while you wait for it.${theirs}` };
 	}
 
-	/** The cycle through this agent: its key, `alpha → bravo → alpha`, the next agent after this one
-	 *  on it, and the records of everyone on it. */
-	function onCycle(me: Presence, peers: readonly Presence[]): { key: string; names: string; next: string; members: Presence[] } | null {
+	/** The cycle through this agent: its key, `alpha → bravo → alpha` (and as a list), the next agent
+	 *  after this one on it, and the records of everyone on it. */
+	function onCycle(me: Presence, peers: readonly Presence[]): { key: string; names: string; callsigns: string[]; next: string; members: Presence[] } | null {
 		if (!me.blockedOn?.length) return null;
 		const records = [me, ...rt.team(peers)];
 		const cycle = declaredCycle(me.id, records);
 		if (!cycle) return null;
 		const names = callsignsOf(cycle, records, "");
 		const members = [...new Set(cycle)].flatMap((id) => records.find((r) => r.id === id) ?? []);
-		return { key: cycleKey(cycle), names: names.join(" → "), next: names[1] ?? "", members };
+		return { key: cycleKey(cycle), names: names.join(" → "), callsigns: names, next: names[1] ?? "", members };
 	}
 
 	/**
@@ -473,7 +473,10 @@ export function createWaiting(rt: Runtime): Waiting {
 			if (cyclesTold.size >= HOLDERS_CAP) cyclesTold.clear();
 			cyclesTold.add(cycle.key);
 			return cycle
-				? `This closes a wait cycle: ${cycle.names}. It resolves only when one of you moves, and you are told if all of you sit idle: to move first, go ahead without ${cycle.next}, or tell them what you need: telecom({ action: "send", to: "${cycle.next}", message: "…", unblocks: true }).`
+				? {
+						text: `This closes a wait cycle: ${cycle.names}. It resolves only when one of you moves, and you are told if all of you sit idle: to move first, go ahead without ${cycle.next}, or tell them what you need: telecom({ action: "send", to: "${cycle.next}", message: "…", unblocks: true }).`,
+						cycle: cycle.callsigns,
+					}
 				: null;
 		},
 

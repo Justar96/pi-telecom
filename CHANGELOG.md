@@ -6,6 +6,22 @@ All notable changes to `@justar_96/pi-telecom`. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **The transcript draws a `telecom` result from the facts the call returned, not from the wording
+  of its text.** The rows a human sees were cut out of the English written for the model, so a
+  change of wording there could silently break the view. Each action's result now carries those
+  facts (`details`), and the text is never parsed. Folded rows are shorter in a few places: a
+  claim held back by a teammate, a teammate that waits for this agent and a wait cycle show the
+  fact, and the call that resolves it is in the expanded result; each kind of path a claim left
+  out has a row of its own; a reply that went as a message says so in one row. Expanded, a result
+  shows its rows and then the whole text the model read. Results saved by an older version show
+  their text as it is.
+- A script that calls `telecom` (pi's code mode, omp's eval) gets these facts in the result:
+  whom a message reached and how, what a claim took, renewed, queued for or left out and why, whom
+  a release told, and what a `status` did to the task and the waits. The text the model reads
+  directly is unchanged.
+
 ## [0.9.3] - 2026-12-01
 
 ### Changed

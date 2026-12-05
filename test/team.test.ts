@@ -759,7 +759,10 @@ test("tool results render folded by default and in full when expanded", async ()
 	const full = tool.renderResult(long, { expanded: true, isPartial: false }, theme, board).render(80).join("\n");
 	assert.match(full, /line 29/);
 	// Other results: what happened, folded; the guidance for the model once expanded.
-	const sent = { content: [{ type: "text", text: "sent to bravo (idle — this wakes them)\nReply only if needed." }], details: { ok: true } };
+	const sent = {
+		content: [{ type: "text", text: "sent to bravo (idle — this wakes them)\nReply only if needed." }],
+		details: { ok: true, to: "bravo", sent: [{ to: "bravo", hint: "idle — this wakes them" }] },
+	};
 	const send = { args: { action: "send", to: "bravo" } };
 	assert.doesNotMatch(tool.renderResult(sent, { expanded: false, isPartial: false }, theme, send).render(80).join("\n"), /Reply only/);
 	assert.match(tool.renderResult(sent, { expanded: true, isPartial: false }, theme, send).render(80).join("\n"), /Reply only/);
@@ -911,6 +914,12 @@ test("lanes: a claim made in another worktree is advisory — noted, the owner t
 	assert.match(wide.text, /Note: "lib\/\*\*" overlaps 6 of alpha's claims in the main checkout \([^)]*\): "lib\/f1\.ts", "lib\/f2\.ts", "lib\/f3\.ts", "lib\/f4\.ts" and 2 more\. Your checkouts are separate/);
 	assert.doesNotMatch(wide.text, /part \d of the parser work/);
 	assert.equal(wide.details.laneOverlaps, 6);
+	// The human sees the same note, drawn from the result's facts.
+	const drawn = (b.tools.get("telecom") as any)
+		.renderResult({ content: [{ type: "text", text: wide.text }], details: wide.details }, { expanded: false, isPartial: false }, PLAIN_THEME, { args: { action: "claim" } })
+		.render(400)
+		.join("\n");
+	assert.match(drawn, /✓ claimed lib\/\*\*\s*\n▎ ⚠ "lib\/\*\*" overlaps 6 of alpha's claims in the main checkout \([^)]*\): "lib\/f1\.ts", "lib\/f2\.ts", "lib\/f3\.ts", "lib\/f4\.ts" and 2 more\./);
 });
 
 test("lanes: agents started in the main checkout but working in worktrees of their own are told apart by where they edit", async () => {
