@@ -95,10 +95,11 @@ parts only as types, except `turns → lifecycle` for `adoptRepo`). Key lower ed
   |---|---|---|---|
   | `wake` | direct messages, ask answers, handed-on locks, declared-wait news, stalled wait cycles, `pid`-claim job exit | steered | starts turn (wake-limited) |
   | `wake-always` | asks, explicit `/telecom run` human tasks | steered | starts turn |
-  | `passive` | notices, broadcasts, claim/expiry news, exit-grace lapse, mid-run join/leave, expired/gone asks | steered | appended, no turn |
+  | `passive` | `cc` copies of a `send`, notices, broadcasts, claim/expiry news, exit-grace lapse, mid-run join/leave, expired/gone asks | steered | appended, no turn |
   | `later` | broadcasts away from this agent's focus | held for next run | held for next run |
   | deferred | `send` with `interrupt: false` | held to `agent_before_settle` (`continue: true`) | delivered as `wake` |
 
+- **Copies:** `send` takes `cc` (teammates who only need to know): each copy is `passive` and carries `fyi: true`; `to` keeps waking, `interrupt` and `unblocks` apply to `to` only, a name in both stays in `to`, and `ask`/`reply` refuse `cc`.
 - **Asks:** non-blocking (`async: true`), single-recipient only (several refused with per-agent calls + group `send`). Answers arrive as `wake` replies; timeouts/departures are `passive`.
 - **Locks & waits:** `@name` locks bind across lanes, queue FIFO by `since` (with `queue: false` all-or-none), and are held while busy, while `pid` runs, or while waiting on a working peer (`atWork`); busy agents' path claims are not held. Releasing an unheld lock is a no-op. Declared waits (`waitingFor`) end only on `unblocks`, lock handoff, departure, or `[]` — never by guess — and do not wake/stall while a peer's `pid` job still runs (`hasLiveJob`).
 - **Briefs, board & log:** full brief once (and after compaction/rename), then deltas; large teams focus-filter; teammate claims in one folder group as `a/b/{x.ts,y.ts}` (own block stays raw for `release`). Team log records public lifecycle events only, never private messages/asks.

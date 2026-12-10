@@ -8,6 +8,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, type TestContext, test } from "node:test";
 import { renderBrief, TASK_ONLY_HOLD_MS } from "../src/board.ts";
+import { routeOf } from "../src/render.ts";
 import { findRepo } from "../src/project.ts";
 import { openTransport, parseEnvelope, type Presence, WIRE_VERSION } from "../src/transport.ts";
 import { withoutSelfName } from "../src/util.ts";
@@ -39,7 +40,7 @@ test("send: one message to several teammates reaches each, and each sees who els
 	await eventually(() => assert.equal(c.sentOf("telecom-message").length, 1));
 	const toBravo = b.sentOf("telecom-message")[0]?.content ?? "";
 	assert.match(toBravo, /Message from alpha — also to charlie\*\*/);
-	assert.match(toBravo, /to "alpha", or "alpha, charlie" for all of them/);
+	assert.match(toBravo, /to "alpha"; cc: "charlie" keeps the others informed without waking them/);
 	assert.match(c.sentOf("telecom-message")[0]?.content ?? "", /Message from alpha — also to bravo\*\*/);
 	await sleep(100);
 	assert.equal(d.sentOf("telecom-message").length, 0, "only the named teammates get it");
@@ -57,6 +58,101 @@ test("send: one message to several teammates reaches each, and each sees who els
 	// That each sees the others was said with the first: a second send to several only reports.
 	const again = await a.tool({ action: "send", to: "bravo, charlie", message: "and B2?" });
 	assert.match(again.text, /^sent to bravo \([^)]*\); charlie \([^)]*\)\.$/);
+});
+
+test("send: a cc copy is information — read, never woken by, and said once what it is", async () => {
+	const proj = makeProject("p-flow-cc");
+	const a = await session(proj);
+	const b = await session(proj);
+	const c = await session(proj);
+	const d = await session(proj);
+	const sent = await a.tool({ action: "send", to: "bravo", cc: "charlie, delta", message: "R6 r11 approved; bravo, start the re-pin" });
+	assert.ok(!sent.isError, sent.text);
+	assert.match(sent.text, /^sent to bravo \(idle — this wakes them\); cc charlie \(idle — they read it at their next run; a cc does not wake them\); cc delta \([^)]*\)\./);
+	assert.deepEqual(sent.details.reached, ["bravo", "charlie", "delta"]);
+	assert.deepEqual(
+		(sent.details.sent as Array<{ to: string; cc?: true }>).map((r) => [r.to, r.cc ?? false]),
+		[["bravo", false], ["charlie", true], ["delta", true]],
+	);
+	await eventually(() => assert.equal(b.sentOf("telecom-message").length, 1));
+	await eventually(() => assert.equal(c.sentOf("telecom-message").length, 1));
+	await eventually(() => assert.equal(d.sentOf("telecom-message").length, 1));
+	const [toBravo] = b.sentOf("telecom-message");
+	assert.match(toBravo?.content ?? "", /^\*\*📡 Message from alpha — cc: charlie, delta\*\*\n\nR6 r11 approved/);
+	assert.equal(toBravo?.options?.triggerTurn, true, "whom it asks is woken");
+	const [toCharlie] = c.sentOf("telecom-message");
+	assert.match(toCharlie?.content ?? "", /^\*\*📡 Message from alpha — to bravo; cc: you, delta\*\*\n\n/);
+	assert.match(toCharlie?.content ?? "", /You are cc'd: this is for your information, and nothing is asked of you\./);
+	assert.doesNotMatch(toCharlie?.content ?? "", /Reply only if needed/);
+	assert.equal(toCharlie?.options?.triggerTurn, undefined, "a copy never starts a turn");
+	assert.equal(toCharlie?.details.cc, true);
+	// What a cc is, is said once per context.
+	await a.tool({ action: "send", to: "bravo", cc: "charlie", message: "and the archive hash" });
+	await eventually(() => assert.equal(c.sentOf("telecom-message").length, 2));
+	assert.equal(c.sentOf("telecom-message")[1]?.content, "**📡 Message from alpha — to bravo; cc: you**\n\nand the archive hash");
+	// With others asked too, each reads who was asked and who told.
+	await a.tool({ action: "send", to: "bravo, charlie", cc: "delta", message: "both of you: hold the merge" });
+	await eventually(() => assert.equal(b.sentOf("telecom-message").length, 3));
+	assert.match(b.sentOf("telecom-message")[2]?.content ?? "", /^\*\*📡 Message from alpha — also to charlie; cc: delta\*\*/);
+	await eventually(() => assert.equal(d.sentOf("telecom-message").length, 2));
+	assert.match(d.sentOf("telecom-message")[1]?.content ?? "", /^\*\*📡 Message from alpha — to bravo, charlie; cc: you\*\*/);
+	assert.equal(d.sentOf("telecom-message")[1]?.options?.triggerTurn, undefined);
+});
+
+test("send: cc alone tells without asking anyone; a name in both stays asked; a bad cc sends nothing", async () => {
+	const proj = makeProject("p-flow-cc-edges");
+	const a = await session(proj);
+	const b = await session(proj);
+	const c = await session(proj);
+	const only = await a.tool({ action: "send", cc: "bravo, charlie", message: "fleet-0 is green" });
+	assert.ok(!only.isError, only.text);
+	await eventually(() => assert.equal(b.sentOf("telecom-message").length, 1));
+	await eventually(() => assert.equal(c.sentOf("telecom-message").length, 1));
+	assert.equal(b.sentOf("telecom-message")[0]?.options?.triggerTurn, undefined);
+	assert.match(b.sentOf("telecom-message")[0]?.content ?? "", /^\*\*📡 Message from alpha — cc: you, charlie\*\*/);
+	// Asked beats told: bravo is in both, and is asked once.
+	const both = await a.tool({ action: "send", to: "bravo", cc: "bravo, alpha", message: "your turn" });
+	assert.ok(!both.isError, both.text);
+	assert.equal(both.details.to, "bravo", "the caller and a duplicate fall away, leaving one plain message");
+	await eventually(() => assert.equal(b.sentOf("telecom-message").length, 2));
+	assert.equal(b.sentOf("telecom-message")[1]?.options?.triggerTurn, true);
+	assert.equal(b.sentOf("telecom-message")[1]?.content.split("\n")[0], "**📡 Message from alpha**");
+	const bad = await a.tool({ action: "send", to: "bravo", cc: "zulu", message: "again" });
+	assert.ok(bad.isError);
+	assert.match(bad.text, /cc: no live agent answers to "zulu".*Nothing was sent\./);
+	// A cc ends no wait, so `unblocks` with nobody asked is refused with the call that does.
+	const unblocking = await a.tool({ action: "send", cc: "charlie", message: "done", unblocks: true });
+	assert.ok(unblocking.isError);
+	assert.match(unblocking.text, /a cc is information only\. Nothing was sent\. .*telecom\(\{ action: "send", to: "charlie", message: "…", unblocks: true \}\)/);
+	// An ask's answer comes back to the asker alone, and a reply goes to whom asked.
+	const ask = await a.tool({ action: "ask", to: "bravo", cc: "charlie", message: "which manifest?" });
+	assert.ok(ask.isError);
+	assert.match(ask.text, /`cc` goes with send.*Nothing was sent\./);
+	const reply = await a.tool({ action: "reply", to: "bravo", cc: "charlie", message: "here" });
+	assert.ok(reply.isError);
+	assert.match(reply.text, /`cc` goes with send.*Nothing was sent\./);
+	await sleep(100);
+	assert.equal(b.sentOf("telecom-message").length, 2);
+	assert.equal(b.sentOf("telecom-ask").length, 0);
+	assert.equal(c.sentOf("telecom-message").length, 1);
+});
+
+test("wire: a message's cc is peer data, and a copy's fyi is kept on messages only", () => {
+	const base = { v: WIRE_VERSION, id: "e1", ts: 1, from: "s1", fromCallsign: "alpha", to: "s2", text: "hi" };
+	assert.deepEqual(parseEnvelope({ ...base, kind: "message", cc: ["bravo", "Not A Callsign\n", 7] })?.cc, ["bravo"]);
+	assert.equal(parseEnvelope({ ...base, kind: "message", cc: "bravo" })?.cc, undefined);
+	assert.equal(parseEnvelope({ ...base, kind: "broadcast", cc: ["bravo"] })?.cc, undefined);
+	assert.equal(parseEnvelope({ ...base, kind: "message", fyi: true })?.fyi, true);
+	assert.equal(parseEnvelope({ ...base, kind: "message", fyi: "true" })?.fyi, undefined);
+	assert.equal(parseEnvelope({ ...base, kind: "ask", fyi: true })?.fyi, undefined);
+});
+
+test("view: a message's route names whom it asked and whom it copied", () => {
+	assert.deepEqual(routeOf("**📡 Message from alpha — also to charlie; cc: delta**"), { from: "alpha", to: "you, charlie", note: "cc delta" });
+	assert.deepEqual(routeOf("**📡 Message from alpha — cc: delta**"), { from: "alpha", to: "you", note: "cc delta" });
+	assert.deepEqual(routeOf("**📡 Message from alpha — to bravo; cc: you, delta**"), { from: "alpha", to: "bravo", note: "cc you, delta" });
+	assert.deepEqual(routeOf("**📡 Message from alpha — cc: you**"), { from: "alpha", to: "you", note: "cc you" });
+	assert.deepEqual(routeOf("**📡 Message from alpha — also to charlie**"), { from: "alpha", to: "you, charlie" });
 });
 
 test("reply: `to` picks that teammate's ask, and with none open goes as a message, never to another asker", async () => {

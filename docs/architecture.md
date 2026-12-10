@@ -102,7 +102,9 @@ Keep it current: a behaviour change updates the section it touches, in the same 
   | `message` | `triggerTurn: true` | an explicit `/telecom run` task from a human |
   | `message` | `defer: true` | sent with `interrupt: false` |
   | `message`, `answer` | `unblocks: true` | ends the recipient's declared wait on the sender |
-  | `message` | `group` | the callsigns of every recipient of a `send` to several |
+  | `message` | `group` | the callsigns of every recipient of a `send` to several (`to` and `cc`) |
+  | `message` | `cc` | those of them sent it as a copy, to know rather than act |
+  | `message` | `fyi: true` | this copy is a `cc`: delivered `passive`, never deferred, and it ends no wait |
 
 - **Event topics:** `file.changed`; `claim.contested` (`lane: true` when the edit was in another
   checkout and nothing was held back); `claim.released` (also sent to peers queued for a released
@@ -145,7 +147,7 @@ The footer is set only when its text changes: every `setStatus` redraws the TUI.
 |---|---|---|---|
 | `wake` | direct messages, answers to this agent's asks, a lock handed to a waiter, news of a teammate it declared it waits for (its run ended, it left, it stalled), a wait cycle whose members all stalled, the exit of a process a claim is tied to (one notice per heartbeat) | steered in | starts a turn (wake-limited) |
 | `wake-always` | asks and explicit human team tasks | steered in | starts a turn |
-| `passive` | notices, broadcasts, claim news, a lock released when its grace after an exit ran out, mid-run team updates, an ask that expired or whose peer left, an answer to no ask this agent knows | steered in | appended, no turn |
+| `passive` | `cc` copies of a `send`, notices, broadcasts, claim news, a lock released when its grace after an exit ran out, mid-run team updates, an ask that expired or whose peer left, an answer to no ask this agent knows | steered in | appended, no turn |
 | `later` | broadcasts about paths away from this agent's work | held for the next run | held for the next run |
 | deferred | a direct message sent with `interrupt: false` | held to the end of the run (`agent_before_settle` entries, `continue: true`), or `wake` at `agent_settled` | delivered as `wake` |
 

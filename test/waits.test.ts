@@ -138,6 +138,23 @@ test("unblocks: an answer leaves the wait with a line, once per wait, unless it 
 	assert.doesNotMatch(a.sentOf("telecom-reply").at(-1)?.content ?? "", /Still waiting/);
 });
 
+test("unblocks: a cc copy ends no wait; the same words sent to the waiter do", async () => {
+	const proj = makeProject("p-waits-cc");
+	const a = await session(proj);
+	const b = await session(proj);
+	const c = await session(proj);
+	await a.tool({ action: "status", message: "waiting for the cut", waitingFor: ["charlie"] });
+	await eventually(() => assert.deepEqual(published(a)?.blockedOn, [c.id]));
+	const sent = await c.tool({ action: "send", to: "bravo", cc: "alpha", message: "r5 is cut", unblocks: true });
+	assert.ok(!sent.isError, sent.text);
+	await eventually(() => assert.equal(messagesFrom(a, "charlie").length, 1));
+	await sleep(100);
+	assert.deepEqual(published(a)?.blockedOn, [c.id], "told is not handed to");
+	await c.tool({ action: "send", to: "alpha", message: "r5 is yours to review", unblocks: true });
+	await eventually(() => assert.equal(published(a)?.blockedOn, undefined));
+	assert.ok(b);
+});
+
 test("unblocks: the wire field is kept on a message or answer only, and only when it is true", () => {
 	const base = { v: 1, id: "e", ts: 1, from: "a", to: "b", text: "" };
 	assert.equal(parseEnvelope({ ...base, kind: "message", unblocks: true })?.unblocks, true);

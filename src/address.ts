@@ -121,11 +121,12 @@ export function targetName(target: Target & { ok: true }): string {
 }
 
 /** How a message is sent, for `stateHint`: `deferred`, with `interrupt: false`. */
-export type HintFor = { deferred?: boolean };
+/** `deferred`: sent with `interrupt: false`. `fyi`: a `cc` copy, which never wakes its reader. */
+export type HintFor = { deferred?: boolean; fyi?: boolean };
 
 /** When a message to `peer` reaches its model, as its sender is told. */
 export function stateHint(peer: Presence, self: Presence, peers: readonly Presence[], how: HintFor = {}): string {
-	const { deferred = false } = how;
+	const { deferred = false, fyi = false } = how;
 	if (Date.now() - peer.heartbeatAt > UNRESPONSIVE_MS) {
 		return `unresponsive since ${ago(peer.heartbeatAt)} — it waits in their inbox until they are back`;
 	}
@@ -152,6 +153,7 @@ export function stateHint(peer: Presence, self: Presence, peers: readonly Presen
 	}
 	// A run started for a message ended without the model acting on it: telecom re-wakes it, but
 	// whoever waits on it should know the session may be stuck.
+	if (fyi) return `idle — they read it at their next run; a cc does not wake them`;
 	if (peer.unreadSince !== undefined) {
 		return `idle, and has not acted on a message it got ${ago(peer.unreadSince)}: its session may be stuck. This is re-sent to it, but if it is urgent, tell your human`;
 	}

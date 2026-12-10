@@ -185,6 +185,43 @@ test("audit: declared waits, locks and prompt tasks are counted once each, from 
 	assert.match(tasks, /replacing a prompt's, sessions\s+1, 1\n\s+stood until the next task, median\s+– \(1 stood to the session's end\)\n/);
 });
 
+test("audit: what a run did that one message started in an idle agent, alone or one of several, and cc copies", () => {
+	const idle = (min: number) => assistant(min, [], "done");
+	const msgs: Entry[] = [
+		{ type: "session", id: "s3", timestamp: new Date(T0).toISOString(), cwd: "/p" },
+		idle(1),
+		// To this agent alone: a run that works.
+		notice(2, "telecom-message", "**📡 Message from alpha**\n\nrun the gate"),
+		assistant(3, [call("b1", { command: "npm test" }, "bash")]),
+		result(3, "b1", "ok", {}, false, "bash"),
+		idle(4),
+		// To several: a run that only writes.
+		notice(5, "telecom-message", "**📡 Message from alpha — also to charlie**\n\nR6 approved"),
+		idle(6),
+		// One of several with a copy: a run that only answers.
+		notice(7, "telecom-message", "**📡 Message from alpha — cc: delta**\n\nyour turn"),
+		assistant(8, [call("m1", { action: "send", to: "alpha", cc: "charlie, delta", message: "on it" })]),
+		result(8, "m1", "sent", { ok: true }),
+		idle(9),
+		// A copy starts no run; its reader's next run is the human's.
+		notice(10, "telecom-message", "**📡 Message from alpha — to charlie; cc: you**\n\nfyi"),
+		entry(11, { type: "message", message: { role: "user", content: [{ type: "text", text: "next" }] } }),
+		idle(12),
+		// Two messages in one idle gap: the run belongs to neither alone.
+		notice(13, "telecom-message", "**📡 Message from alpha**\n\none"),
+		notice(13, "telecom-message", "**📡 Message from charlie — also to delta**\n\ntwo"),
+		idle(14),
+	];
+	const { status, out } = audit([msgs]);
+	assert.equal(status, 0, out);
+	const lines = sections(out).get("messages");
+	assert.equal(value(lines, "idle runs one message started: to it alone, to several"), "1, 2");
+	assert.equal(value(lines, "to it alone: no tool call / telecom calls only / other tools"), "0 / 0 / 1 (0% / 0% / 100%)");
+	assert.equal(value(lines, "to several: no tool call / telecom calls only / other tools"), "1 / 1 / 0 (50% / 50% / 0%)");
+	assert.equal(value(lines, "send calls copying teammates (cc), agents copied"), "1, 2");
+	assert.equal(value(lines, "copies that reached an idle agent (no run started)"), "1");
+});
+
 test("audit: no session with a telecom call is a missing precondition (exit 2)", () => {
 	const { status, out } = audit([[{ type: "session", id: "s2", timestamp: new Date(T0).toISOString(), cwd: "/p" }, assistant(1, [], "hello")]]);
 	assert.equal(status, 2, out);

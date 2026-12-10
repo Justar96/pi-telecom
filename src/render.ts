@@ -522,8 +522,13 @@ export function routeOf(first: string): Route | null {
 	const [, strong = "", after = ""] = head;
 	const human = (t: string) => / \(from their human\)/.test(t);
 	const who = (t: string) => `${t.replace(/ \(from their human\).*$/, "")}${human(t) ? "'s human" : ""}`;
-	let m = /^Message from (\S+(?: \(from their human\))?)(?: — also to (.+))?$/.exec(strong);
-	if (m) return { from: who(m[1] ?? ""), to: m[2] ? `you, ${m[2]}` : "you" };
+	// "— also to b", "— also to b; cc: c", "— cc: c", and on a copy "— to b; cc: you, c".
+	let m = /^Message from (\S+(?: \(from their human\))?)(?: — (also to|to) ([^;]+?))?(?:(?:; | — )cc: (.+))?$/.exec(strong);
+	if (m) {
+		const [, sender = "", rel, list, cc] = m;
+		const to = rel === "to" ? (list ?? "") : list ? `you, ${list}` : "you";
+		return { from: who(sender), to, ...(cc ? { note: `cc ${cc}` } : {}) };
+	}
 	m = /^Ask from (\S+(?: \(from their human\))?)$/.exec(strong);
 	if (m) return { from: who(m[1] ?? ""), to: "you", kind: "ask", ...(/blocked until you reply/.test(after) ? { flag: "they wait" } : {}) };
 	// "Late reply" is only in transcripts from telecom 0.8, whose asks blocked.

@@ -546,35 +546,80 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		return targets;
 	}
 
+	/**
+	 * Whom a `send` copies (`cc`): teammates who only need to know. Each copy is information, read
+	 * at the recipient's next step or run and never starting one (rule 8). Before `cc`, a group
+	 * message woke every idle recipient, and in a five-agent team most of those runs made no tool
+	 * call: a leader copied on reviews woke for each to write "nothing for me to decide". A name
+	 * also in `to` stays there (asked beats told); the caller itself falls away.
+	 */
+	function ccTargets(call: ActionCall, asked: ReadonlyArray<Target & { ok: true }>): Array<Target & { ok: true }> | string {
+		const raw = call.params.cc?.trim() ?? "";
+		if (!raw) return [];
+		const peers = rt.readPeers();
+		// A session name may itself hold a comma: the whole of `cc` naming one agent wins.
+		const whole = raw.includes(",") ? resolveTarget(raw, call.me, peers) : null;
+		const names = whole?.ok ? [raw] : raw.split(",").map((n) => n.trim()).filter(Boolean);
+		const copies: Array<Target & { ok: true }> = [];
+		for (const name of names) {
+			if (name.replace(/^@/, "").toLowerCase() === call.me.callsign) continue;
+			const target = resolveTarget(name, call.me, peers);
+			if (!target.ok) return `cc: ${target.reason} Nothing was sent.`;
+			if (asked.some((t) => t.peer.id === target.peer.id) || copies.some((t) => t.peer.id === target.peer.id)) continue;
+			copies.push(target);
+		}
+		return copies;
+	}
+
 	function sendAction(call: ActionCall): ToolResult {
-		const targets = sendTargets(call);
+		// Only copies: a note several teammates should have, that none has to act on.
+		const ccOnly = !call.params.to?.trim() && pathsOf(call.params).length === 0 && Boolean(call.params.cc?.trim());
+		const targets = ccOnly ? (call.message ? [] : `"send" needs a \`message\``) : sendTargets(call);
 		if (typeof targets === "string") return fail(targets);
+		const copies = ccTargets(call, targets);
+		if (typeof copies === "string") return fail(copies);
+		const everyone = [...targets, ...copies];
+		if (everyone.length === 0) return fail("that is you — a message to yourself would arrive as your own turn");
+		if (everyone.length > GROUP_CAP) {
+			return fail(`\`to\` and \`cc\` name ${everyone.length} agents, and one message goes to at most ${GROUP_CAP}. Nothing was sent. To tell the whole team: telecom({ action: "broadcast", message: "…" }).`);
+		}
+		if (call.params.unblocks === true && targets.length === 0) {
+			const names = copies.map((t) => t.peer.callsign).join(", ");
+			return fail(`\`unblocks\` ends the wait of whom \`to\` names, and a cc is information only. Nothing was sent. If this is what they wait for: telecom({ action: "send", to: "${names}", message: "…", unblocks: true }).`);
+		}
 		const defer = call.params.interrupt === false;
-		const extra: Partial<Envelope> = {
+		const shared: Partial<Envelope> = {
+			...(everyone.length > 1 ? { group: everyone.map((t) => t.peer.callsign) } : {}),
+			...(copies.length > 0 ? { cc: copies.map((t) => t.peer.callsign) } : {}),
+		};
+		// What the sender says of its timing and of a wait concerns whom it asks; a copy is passive.
+		const asking: Partial<Envelope> = {
+			...shared,
 			...(defer ? { defer: true as const } : {}),
 			...(call.params.unblocks === true ? { unblocks: true as const } : {}),
-			...(targets.length > 1 ? { group: targets.map((t) => t.peer.callsign) } : {}),
 		};
+		const telling: Partial<Envelope> = { ...shared, fyi: true };
 		const reached: string[] = [];
 		const shown: string[] = [];
 		const sent: Reached[] = [];
 		const failed: string[] = [];
 		const reasons: string[] = [];
-		for (const target of targets) {
-			const delivery = call.net.deliver(rt.envelope(target.peer.id, "message", call.message, extra));
+		for (const [i, target] of everyone.entries()) {
+			const fyi = i >= targets.length;
+			const delivery = call.net.deliver(rt.envelope(target.peer.id, "message", call.message, fyi ? telling : asking));
 			if (!delivery.ok) {
 				failed.push(target.peer.callsign);
 				reasons.push(delivery.reason);
 				continue;
 			}
 			rt.noteContact(target.peer.id);
-			if (call.params.unblocks === true) note(unblockedAt, target.peer.id);
+			if (call.params.unblocks === true && !fyi) note(unblockedAt, target.peer.id);
 			reached.push(target.peer.callsign);
-			const hint = stateHint(target.peer, call.me, rt.peers, { deferred: defer });
-			shown.push(`${targetName(target)} (${hint})`);
-			sent.push({ to: target.peer.callsign, ...(target.via ? { via: target.via } : {}), hint });
+			const hint = stateHint(target.peer, call.me, rt.peers, { deferred: defer, fyi });
+			shown.push(`${fyi ? "cc " : ""}${targetName(target)} (${hint})`);
+			sent.push({ to: target.peer.callsign, ...(target.via ? { via: target.via } : {}), hint, ...(fyi ? { cc: true as const } : {}) });
 		}
-		const only = targets.length === 1 ? targets[0] : undefined;
+		const only = everyone.length === 1 && targets.length === 1 ? targets[0] : undefined;
 		if (only) return reached.length > 0 ? ok<SendDetails>(`sent to ${shown[0]}`, { to: only.peer.callsign, sent }) : fail(reasons[0] ?? "not delivered");
 		if (reached.length === 0) return fail(`not delivered to anyone: ${reasons.join("; ")}`, { failed });
 		const missed = failed.length > 0 ? `\nNot delivered to ${failed.join(", ")}: ${reasons.join("; ")}` : "";
@@ -609,6 +654,9 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 	 * message, which wakes this agent; if none comes within the timeout, it is told, passively.
 	 */
 	function askAction(call: ActionCall): ToolResult {
+		if (call.params.cc?.trim()) {
+			return fail(`\`cc\` goes with send: an ask's answer comes back to you alone. Nothing was sent. Ask without it, and tell the others what you learn: telecom({ action: "send", to: "…", cc: "${call.params.cc.trim()}", message: "…" }).`);
+		}
 		const target = askTarget(call);
 		if (!target.ok) return fail(target.reason);
 		const { me, net, params, message } = call;
@@ -654,6 +702,9 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 	function replyAction(call: ActionCall): ToolResult {
 		const { me, net, params, message } = call;
 		if (!message) return fail('"reply" needs a `message`');
+		if (params.cc?.trim()) {
+			return fail(`\`cc\` goes with send: a reply goes to whom asked. Nothing was sent. Reply without it, then tell the others: telecom({ action: "send", to: "${params.cc.trim()}", message: "…" }), or use send with to and cc instead of reply.`);
+		}
 		const outstanding = rt.ledger.inbound();
 		let askId = params.askId?.trim() ?? "";
 		if (!askId && params.to?.trim()) {

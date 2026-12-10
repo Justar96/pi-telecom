@@ -349,7 +349,7 @@ or to `subagentOnlyExtensions` in one agent's definition. Each pays the tool's f
 | action | parameters | what it does |
 |---|---|---|
 | `board` | `scope?` | The agents in this repository: state, task, claims, recent changes, asks waiting on this agent. `scope: "machine"` lists every agent on the machine. |
-| `send` | `to` or `paths`, `message`, `interrupt?`, `unblocks?` | Messages one agent, or several (`to: "alpha, bravo"`); starts a turn if it is idle (within the wake limit). `interrupt: false` holds it until a busy agent's run ends. |
+| `send` | `to` or `paths`, `message`, `cc?`, `interrupt?`, `unblocks?` | Messages one agent, or several (`to: "alpha, bravo"`); starts a turn if it is idle (within the wake limit). `cc` copies agents who only need to know, without waking them. `interrupt: false` holds it until a busy agent's run ends. |
 | `ask` | `to` or `paths`, `message`, `timeoutSec?` | Asks one agent and returns at once; the answer arrives as a message that starts a turn. With none within `timeoutSec` (default 1800 s, at most 3600 s), the asker is told. |
 | `reply` | `message`, `askId?`, `to?`, `unblocks?` | Answers an ask; `askId` is optional when only one is waiting, or when `to` names its asker. With `to` and no ask of theirs open, or with the handle of the agent's own ask, it goes as a message. |
 | `broadcast` | `message`, `paths?`, `scope?` | Messages every agent in the repository. Never starts a turn. |
@@ -362,8 +362,10 @@ A `status` or `claim` result says what happened. How a claim, a lock, a line or 
 explained the first time it comes up in a context, and again after a compaction.
 
 `to` is a callsign, session name or id, as the board shows it. A `send` may name several,
-comma-separated: each recipient sees who else got it and how to answer all of them, so a
-decision two or three teammates must share stays one thread. `unblocks: true` on a `send` or
+comma-separated: each recipient sees who else got it, so a decision two or three teammates must
+share stays one thread. Teammates who only need to know go in `cc` instead (`cc: "alpha"`, or
+`cc` alone for a note nobody has to act on): each reads the message marked `cc: you` at its next
+step or run, and is never woken by it. A name in both `to` and `cc` counts as `to`. `unblocks: true` on a `send` or
 `reply` ends the recipient's declared wait on the sender (see [Waits](#waits)).
 
 `send` and `ask` with `paths` instead of `to` go to the agent claiming them (this checkout first,
@@ -381,6 +383,8 @@ that points to the log. A broadcast without `paths` reaches everyone right away.
 
 ### Delivery
 
+- A `cc` copy never starts a turn and never ends a wait: a busy agent reads it before its next
+  step, an idle one at the start of its next run.
 - A `send` with `interrupt: false` reaches a busy agent when its run ends: the run goes on
   with the held messages, in the order they came, before it stops. An idle agent gets it at once.
 - Messages and answers start at most 6 turns per minute per agent (`PI_TELECOM_MAX_WAKES`);

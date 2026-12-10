@@ -272,6 +272,18 @@ export interface Envelope {
 	 * there get it at once; the rest at their next prompt. Absent: it is about everyone.
 	 */
 	paths?: string[];
+	/**
+	 * For `message`: the callsigns among the recipients that were sent it as a copy (`cc`), to know
+	 * about rather than act on, so each recipient tells who was asked from who was told. Older peers
+	 * ignore it.
+	 */
+	cc?: string[];
+	/**
+	 * For `message`: this copy is a `cc`. Its recipient reads it at its next step or run and is
+	 * never woken by it (`passive`), nor does it end a wait. Older peers ignore it and deliver it as
+	 * any message, waking an idle recipient as they always did.
+	 */
+	fyi?: true;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -684,9 +696,17 @@ export function parseEnvelope(value: unknown): Envelope | null {
 		...(r.kind === "ask" && r.async === true ? { async: true as const } : {}),
 		...(r.kind === "message" && r.defer === true ? { defer: true as const } : {}),
 		...((r.kind === "message" || r.kind === "answer") && r.unblocks === true ? { unblocks: true as const } : {}),
+		...(r.kind === "message" && r.fyi === true ? { fyi: true as const } : {}),
 		...broadcastPaths(r),
 		...messageGroup(r),
+		...messageCc(r),
 	};
+}
+
+function messageCc(r: Record<string, unknown>): { cc?: string[] } {
+	if (r.kind !== "message" || !Array.isArray(r.cc)) return {};
+	const cc = r.cc.slice(0, GROUP_CAP).filter((c): c is string => typeof c === "string" && CALLSIGN_PATTERN.test(c));
+	return cc.length > 0 ? { cc } : {};
 }
 
 function messageGroup(r: Record<string, unknown>): { group?: string[] } {

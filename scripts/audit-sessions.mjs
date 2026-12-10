@@ -317,6 +317,47 @@ const WAIT_NEWS = [
 	["guessed", /^Your wait on .+ ended$/],
 ];
 
+/** A peer message by its head: to this agent alone, to several, or a copy it was sent (`cc`). */
+function messageKind(content) {
+	const head = headsOf(content)[0] ?? "";
+	if (!head.startsWith("Message from ")) return null;
+	if (/ — (?:to [^;]+; )?cc: you\b/.test(head)) return "copy";
+	return / — (?:also to |cc: )/.test(head) ? "group" : "direct";
+}
+
+/**
+ * Peer messages in one session: `send` calls that copy teammates (`cc`), copies that reached this
+ * agent idle (they start no run), and what a run did that one message started in an idle agent,
+ * apart for a message to this agent alone and one to several. Runs that answer several messages
+ * at once are left out: none of them alone started the run.
+ */
+function auditMessages(entries, calls) {
+	const m = sum.messages;
+	for (const args of calls.values()) {
+		const cc = String(args.cc ?? "").split(",").filter((n) => n.trim());
+		if (args.action !== "send" || cc.length === 0) continue;
+		m.ccSends++;
+		m.ccNames += cc.length;
+	}
+	for (let i = 0; i < entries.length; i++) {
+		const e = entries[i];
+		if (e.customType !== "telecom-message" || typeof e.content !== "string") continue;
+		const kind = messageKind(e.content);
+		if (!kind || !idleAt(entries, i)) continue;
+		if (kind === "copy") {
+			m.copiesIdle++;
+			continue;
+		}
+		const run = runAfter(entries, i);
+		if (!run || run.company) continue;
+		const r = m[kind];
+		r.runs++;
+		if (run.calls.length === 0) r.none++;
+		else if (run.calls.every((c) => c.name === "telecom")) r.telecomOnly++;
+		else r.other++;
+	}
+}
+
 /** Declared waits in one session: the calls that declare, clear and end them, telecom's news of an
  *  awaited teammate, and what an idle agent did in the run a teammate's finished run started. */
 function auditWaits(entries, results) {
@@ -528,6 +569,13 @@ const sum = {
 	},
 	lockUse: { sessions: 0, calls: 0, items: 0, taken: 0, renewed: 0, queued: 0, refused: 0, lost: 0, code: { calls: 0, items: 0 }, handed: 0, how: {}, afterAll: 0 },
 	promptTasks: { first: [], afterStatus: [], afterPrompt: [] },
+	messages: {
+		ccSends: 0,
+		ccNames: 0,
+		copiesIdle: 0,
+		direct: { runs: 0, none: 0, telecomOnly: 0, other: 0 },
+		group: { runs: 0, none: 0, telecomOnly: 0, other: 0 },
+	},
 };
 
 const HINT = /Peers still see your task as [^\n]*?\(set (?:(\d+)d )?(?:(\d+)h )?(?:(\d+)m)?/;
@@ -637,6 +685,7 @@ for (const file of sessionFiles()) {
 	auditWaits(entries, results);
 	auditLocks(entries, calls);
 	auditPromptTasks(entries);
+	auditMessages(entries, calls);
 }
 
 if (sum.sessions === 0) {
@@ -734,3 +783,12 @@ line("  runs: no tool call / telecom calls only / other tools", shares(woken.non
 line("  then the wait: on it again / dropped / left as it was", shares(woken.waitAgain, woken.waitDropped, woken.waitKept));
 line("  other telecom messages came in the same idle gap", `${woken.company} (${pct(woken.company, runs)})`);
 line("  tool calls in the run, median", runs ? median(woken.sizes) : "–");
+
+const msgs = sum.messages;
+const outcome = (r) => `${r.none} / ${r.telecomOnly} / ${r.other} (${[r.none, r.telecomOnly, r.other].map((n) => pct(n, r.runs)).join(" / ")})`;
+console.log("\nmessages");
+line("idle runs one message started: to it alone, to several", `${msgs.direct.runs}, ${msgs.group.runs}`);
+line("  to it alone: no tool call / telecom calls only / other tools", outcome(msgs.direct));
+line("  to several: no tool call / telecom calls only / other tools", outcome(msgs.group));
+line("send calls copying teammates (cc), agents copied", `${msgs.ccSends}, ${msgs.ccNames}`);
+line("  copies that reached an idle agent (no run started)", msgs.copiesIdle);

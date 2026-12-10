@@ -6,6 +6,26 @@ All notable changes to `@justar_96/pi-telecom`. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`send` takes `cc`: teammates who only need to know.** A copy reaches a busy agent before
+  its next step and an idle one at the start of its next run; it never starts a turn, and never
+  ends a wait (`unblocks` concerns `to` only). Each recipient sees who was asked and who was
+  copied (`— also to bravo; cc: delta`, `— to bravo; cc: you`). In a five-agent team, a group
+  `send` woke every idle recipient, and a leader copied on reviews and handoffs woke for each
+  one only to note there was nothing for it to decide. `ask` and `reply` refuse `cc` with the
+  `send` that does it.
+- `npm run audit` has a `messages` section: what runs did that one message started in an idle
+  agent, for a message to it alone and to several, and how often `send` copies teammates.
+
+### Changed
+
+- The once-per-context reply hint on a message to several now offers `cc` for the others
+  instead of answering all of them by name, which woke every one of them.
+- The tool's guidelines send progress updates and FYIs to `cc`, and keep `interrupt: false` for a
+  request that can wait: an idle recipient of `interrupt: false` is still woken, and a busy one
+  reads it in an extra model call at the end of its run. Its description says so.
+
 ## [0.9.4] - 2026-12-05
 
 ### Changed

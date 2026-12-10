@@ -55,7 +55,8 @@ const TOOL_PARAMETERS = Type.Object({
 				"Project-relative paths or globs. claim/release: what to reserve (an absolute path into a worktree claims it there only). send/ask without `to`: reach whoever claims or last changed them. broadcast: what it is about.",
 		}),
 	),
-	interrupt: Type.Optional(Type.Boolean({ description: "send: false holds it until the recipient's current run ends (progress updates, FYIs); default true." })),
+	cc: Type.Optional(Type.String({ description: 'send: teammates who only need to know, comma-separated ("charlie, delta"); they read it at their next step or run and are never woken by it.' })),
+	interrupt: Type.Optional(Type.Boolean({ description: "send: false holds it until a busy recipient's current run ends (a request that can wait); an idle one is still woken. Default true." })),
 	timeoutSec: Type.Optional(Type.Number({ description: "ask: seconds until you are told no answer came (default 1800)." })),
 	queue: Type.Optional(Type.Boolean({ description: "claim: false refuses a held @lock instead of waiting in line for it, and takes several @locks all or none (default: wait; you get it, and are woken, when it frees)." })),
 	pid: Type.Optional(
@@ -120,6 +121,8 @@ export interface Reached {
 	via?: string;
 	/** "idle — this wakes them", "busy — it reaches them before their next step", …. */
 	hint: string;
+	/** send: a copy (`cc`), information that never wakes them. */
+	cc?: true;
 }
 
 export interface BoardDetails {
@@ -266,7 +269,7 @@ export const TOOL_SPEC = {
 	description: [
 		"Coordinate with other pi agents working in parallel (this project by default). Agents have callsigns: alpha, bravo, ….",
 		"board: who works here, on what, their claims and recent changes (scope machine: all projects).",
-		"send: message an agent (to = callsign, or paths = whoever owns them); wakes it if idle. ask: same, expecting an answer, which arrives as a message and wakes you. reply: answer an inbound ask (askId).",
+		"send: message an agent (to = callsign, or paths = whoever owns them); wakes it if idle; cc = agents who only need to know (never woken). ask: same, expecting an answer, which arrives as a message and wakes you. reply: answer an inbound ask (askId).",
 		"broadcast: tell the whole project (never wakes idle agents); with paths, agents working elsewhere get it at their next prompt. status: set the task peers see (message), and whom you wait for (waitingFor).",
 		'claim: reserve paths/globs so peers stay out (message = why); "@name" (e.g. "@cargo") is a lock on a shared non-file resource. release: give them back (all if paths omitted).',
 		"log: what the team did earlier — broadcasts, tasks, claims, joins (paths: only entries about them).",
@@ -274,8 +277,8 @@ export const TOOL_SPEC = {
 	promptSnippet: "Coordinate with parallel pi agents: team board, message/ask/reply, broadcast, claim paths",
 	promptGuidelines: [
 		"When 📡 telecom shows other agents in this project: claim an area before a large change and release it after; re-read a file a peer changed before editing it; reply to a peer's ask promptly (they count on it).",
-		"Message peers only for real coordination (requests, handoffs, shared-interface changes) — no acknowledgements; each message costs the recipient a turn.",
-		"Broadcast only what every agent must act on, with `paths` when it is about files. Keep `status` to one line naming your task; `send` results and requests to whoever needs them, and progress updates and FYIs with `interrupt: false`.",
+		"Message peers only for real coordination (requests, handoffs, shared-interface changes) — no acknowledgements; a message wakes an idle recipient for a turn, a `cc` does not.",
+		"Broadcast only what every agent must act on, with `paths` when it is about files. Keep `status` to one line naming your task. `send` results and requests to whoever must act on them; put whoever only needs to know, and progress updates, in `cc`; use `interrupt: false` for a request that can wait until the recipient's run ends.",
 		"To hear when a peer's long job ends, ask them to tell you (the answer wakes you), not a polling loop.",
 		'Take turns on a shared resource (build, test runner, port) with a lock claim such as "@cargo" (a held one puts you in line, and you are woken when it is yours), and say whom you wait for with status waitingFor, instead of negotiating leases in messages.',
 	],
@@ -523,7 +526,7 @@ function sentRows(details: Record<string, unknown>, paint: Paint, how: string): 
 	if (only && sent.length === 1 && to !== undefined) {
 		return [{ text: `${paint.theme.fg("success", "✓")} ${paint.say(`sent to ${reachedName(only)}${how}`)}${paint.theme.fg("muted", ` · ${only.hint}`)}` }];
 	}
-	return [done(paint, `sent to ${sent.map((r) => `${reachedName(r)} (${r.hint})`).join("; ")}${how}`)];
+	return [done(paint, `sent to ${sent.map((r) => `${r.cc ? "cc " : ""}${reachedName(r)} (${r.hint})`).join("; ")}${how}`)];
 }
 
 /** "✓ asked bravo (idle — this wakes them) · ask-…". The answer arrives later, as a reply message (`render.ts`). */

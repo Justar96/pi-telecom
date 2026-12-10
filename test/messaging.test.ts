@@ -70,7 +70,7 @@ test("message: a message to several says once how to answer all of them, though 
 	await a.tool({ action: "send", to: "bravo, charlie", message: "three" });
 	await eventually(() => assert.equal(b.sentOf("telecom-message").length, 3));
 	const [, group, again] = b.sentOf("telecom-message").map((m) => m.content);
-	assert.match(group ?? "", /\(Reply only if needed: action "send", to "alpha", or "alpha, charlie" for all of them\.\)$/);
+	assert.match(group ?? "", /\(Reply only if needed: action "send", to "alpha"; cc: "charlie" keeps the others informed without waking them\.\)$/);
 	assert.equal(again, "**📡 Message from alpha — also to charlie**\n\nthree");
 });
 

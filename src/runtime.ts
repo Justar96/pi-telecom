@@ -126,6 +126,10 @@ export interface HeldMessage {
 	human?: true;
 	/** Everyone the same message went to, this agent among them (`Envelope.group`). */
 	group?: string[];
+	/** Those of them sent it as a copy, to know rather than act (`Envelope.cc`). */
+	cc?: string[];
+	/** This agent's copy is one of those: delivered `passive`, never as a wake (`Envelope.fyi`). */
+	fyi?: true;
 }
 
 export type InjectMode = "wake" | "passive" | "wake-always" | "later";
@@ -133,18 +137,30 @@ export type MessageDetails = TelecomMessageDetails & Record<string, unknown>;
 
 /** A peer's direct message as the model reads it (on arrival, or held until a run ends). `note`:
  *  the line on a wait the sender did not end (`Runtime.stillWaitingNote`), judged at delivery. */
-function messageText(msg: HeldMessage, note: string, self: string, replyHint: (group: boolean) => boolean): { content: string; details: MessageDetails } {
+function messageText(msg: HeldMessage, note: string, self: string, first: (key: string) => boolean): { content: string; details: MessageDetails } {
 	const human = msg.human ? " (from their human)" : "";
-	// A message to several: each reads who else got it, and how to answer all of them at once.
+	// A message to several: each reads who else got it, and who of them was only copied (`cc`).
 	const others = (msg.group ?? []).filter((c) => c !== self && c !== msg.fromCallsign);
-	const also = others.length > 0 ? ` — also to ${others.join(", ")}` : "";
-	const replyTo = others.length > 0 ? `to "${msg.fromCallsign}", or "${[msg.fromCallsign, ...others].join(", ")}" for all of them` : `to "${msg.fromCallsign}"`;
+	const copied = new Set(msg.cc ?? []);
+	const asked = others.filter((c) => !copied.has(c));
+	const told = others.filter((c) => copied.has(c));
+	let route: string;
+	if (msg.fyi) route = `${asked.length > 0 ? ` — to ${asked.join(", ")};` : " —"} cc: ${["you", ...told].join(", ")}`;
+	else route = `${asked.length > 0 ? ` — also to ${asked.join(", ")}` : ""}${told.length > 0 ? `${asked.length > 0 ? ";" : " —"} cc: ${told.join(", ")}` : ""}`;
 	// How to reply is said once per context: on every message it was 7% of what agents read. A
-	// message to several says it apart, since it adds how to answer all of them.
-	const hint = replyHint(others.length > 0) ? `\n\n(Reply only if needed: action "send", ${replyTo}.)` : "";
+	// message to several says it apart: answering all of them by name woke every one of them, and
+	// most such runs did nothing (`npm run audit`), so it says how to keep them informed instead.
+	// A copy says once what a cc is, and nothing of replying: nothing was asked of its reader.
+	let hint = "";
+	if (msg.fyi) {
+		if (first("cc")) hint = "\n\n(You are cc'd: this is for your information, and nothing is asked of you. A cc never wakes you.)";
+	} else if (first(others.length > 0 ? "reply-group" : "reply")) {
+		const replyTo = others.length > 0 ? `to "${msg.fromCallsign}"; cc: "${others.join(", ")}" keeps the others informed without waking them` : `to "${msg.fromCallsign}"`;
+		hint = `\n\n(Reply only if needed: action "send", ${replyTo}.)`;
+	}
 	return {
-		content: `**📡 Message from ${msg.fromCallsign}${human}${also}**\n\n${msg.text}${hint}${note}`,
-		details: { from: msg.from, fromCallsign: msg.fromCallsign, id: msg.id, tone: "accent" },
+		content: `**📡 Message from ${msg.fromCallsign}${human}${route}**\n\n${msg.text}${hint}${note}`,
+		details: { from: msg.from, fromCallsign: msg.fromCallsign, id: msg.id, tone: "accent", ...(msg.fyi ? { cc: true } : {}) },
 	};
 }
 
@@ -628,13 +644,13 @@ export class Runtime {
 
 	/** A peer's direct message as the model reads it now (`messageText`). */
 	peerMessage(msg: HeldMessage): { content: string; details: MessageDetails } {
-		return messageText(msg, this.stillWaitingNote(msg.from), this.self?.callsign ?? "", (group) => this.firstTime(group ? "reply-group" : "reply"));
+		return messageText(msg, this.stillWaitingNote(msg.from), this.self?.callsign ?? "", (key) => this.firstTime(key));
 	}
 
-	/** Deliver a peer's direct message now. */
+	/** Deliver a peer's direct message now: a `cc` copy is information (rule 8), never a wake. */
 	injectMessage(msg: HeldMessage): boolean {
 		const { content, details } = this.peerMessage(msg);
-		return this.inject(MESSAGE_TYPES.message, content, details, "wake");
+		return this.inject(MESSAGE_TYPES.message, content, details, msg.fyi ? "passive" : "wake");
 	}
 
 	/** Is a run going on? Unknown (no context yet) counts as not busy: deliver rather than hold. */

@@ -98,7 +98,7 @@ export function createInbound(rt: Runtime, waiting: Waiting): Inbound {
 		if (env.kind === "message" || env.kind === "ask" || env.kind === "answer") rt.noteContact(env.from);
 		// A message marked `unblocks` ends a declared wait on its sender; any other leaves it to end
 		// when the agent gets on with work, so an FYI from the teammate cancels nothing.
-		if (env.kind === "message" || env.kind === "answer") waiting.heard(env.from, env.unblocks === true);
+		if (env.kind === "message" || env.kind === "answer") waiting.heard(env.from, env.unblocks === true && env.fyi !== true);
 		switch (env.kind) {
 			case "message": {
 				if (env.human && env.triggerTurn) {
@@ -112,10 +112,13 @@ export function createInbound(rt: Runtime, waiting: Waiting): Inbound {
 					text: env.text,
 					...(env.human ? { human: true as const } : {}),
 					...(env.group ? { group: env.group } : {}),
+					...(env.cc ? { cc: env.cc } : {}),
+					...(env.fyi ? { fyi: true as const } : {}),
 				};
 				// A sender that said it can wait (`interrupt: false`) does not break into a run: it
-				// is read when the run ends (`turns.ts`). An idle agent gets it as any message.
-				if (env.defer && rt.isBusy()) {
+				// is read when the run ends (`turns.ts`). An idle agent gets it as any message. A
+				// copy (`cc`) is never held: it goes in passively, steered or appended.
+				if (env.defer && !env.fyi && rt.isBusy()) {
 					rt.holdDeferred(message);
 					return;
 				}
