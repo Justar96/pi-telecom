@@ -2,6 +2,14 @@
 import { type AssistantMessage, createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
+/** Text that, when the request's context holds it, the reply says it read: proof a message reached a model call. */
+const PROBE = "fixture-probe";
+
+/** Does any message of the request carry `PROBE`? Custom messages reach the provider as user messages. */
+function sawProbe(context: { messages?: ReadonlyArray<{ content?: unknown }> } | undefined): boolean {
+	return (context?.messages ?? []).some((m) => JSON.stringify(m.content ?? "").includes(PROBE));
+}
+
 export default function rpcFixture(pi: ExtensionAPI): void {
 	let holdNext = false;
 	// The next request asks for a three-second tool call, so a run has a step to be steered into.
@@ -17,7 +25,7 @@ export default function rpcFixture(pi: ExtensionAPI): void {
 			id: "fixture", name: "Telecom RPC fixture", reasoning: false, input: ["text"],
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128_000, maxTokens: 128,
 		}],
-		streamSimple(model, _context, options) {
+		streamSimple(model, context, options) {
 			const stream = createAssistantMessageEventStream();
 			const response: AssistantMessage = {
 				role: "assistant", content: [], api: model.api, provider: model.provider, model: model.id,
@@ -34,7 +42,7 @@ export default function rpcFixture(pi: ExtensionAPI): void {
 					response.stopReason = "aborted";
 					stream.push({ type: "error", reason: "aborted", error: response });
 				} else {
-					response.content = [{ type: "text", text: "RPC fixture completed." }];
+					response.content = [{ type: "text", text: sawProbe(context) ? "RPC fixture completed. Saw the probe." : "RPC fixture completed." }];
 					stream.push({ type: "done", reason: "stop", message: response });
 				}
 				stream.end();

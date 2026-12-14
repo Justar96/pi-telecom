@@ -36,6 +36,12 @@ export interface Sent {
 	options: { triggerTurn?: boolean; deliverAs?: string } | undefined;
 }
 
+/**
+ * How pi is handed a `passive` message (`runtime.ts: PASSIVE_DELIVERY`): never a steer, which would
+ * make a run that is ending take one more turn to read it, and never a new turn.
+ */
+export const PASSIVE = { triggerTurn: false } as const;
+
 type Handler = (event: any, ctx: any) => unknown;
 
 interface ToolLike {

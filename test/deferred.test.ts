@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { parseEnvelope, WIRE_VERSION } from "../src/transport.ts";
-import { eventually, makeProject, type Session, session, stopSessions } from "./harness.ts";
+import { eventually, makeProject, PASSIVE, type Session, session, stopSessions } from "./harness.ts";
 
 afterEach(stopSessions);
 
@@ -113,7 +113,7 @@ test("deferred: an aborted or failed run delivers it as an idle wake-up when it 
 	assert.equal(delivered.length, 2);
 	assert.match(delivered[0]?.content ?? "", /report one/);
 	assert.match(delivered[1]?.content ?? "", /report two/);
-	assert.equal(delivered[0]?.options, undefined, "appended: one turn reads them all");
+	assert.deepEqual(delivered[0]?.options, PASSIVE, "appended: one turn reads them all");
 	assert.equal(delivered[1]?.options?.triggerTurn, true, "the last one starts it");
 	await b.fire("agent_settled", { aborted: false });
 	assert.equal(b.sentOf("telecom-message").length, before + 2, "delivered once");

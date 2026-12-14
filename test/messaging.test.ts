@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { openTransport, TEXT_CAP } from "../src/transport.ts";
-import { eventually, makeProject, makeWorktree, Session, session, stopSessions, track, withEnv } from "./harness.ts";
+import { eventually, makeProject, makeWorktree, PASSIVE, Session, session, stopSessions, track, withEnv } from "./harness.ts";
 
 afterEach(stopSessions);
 
@@ -41,6 +41,33 @@ test("wake limit: steering messages into a busy session preserves its idle wake 
 	assert.equal(b.sentOf("telecom-message")[3]?.options?.triggerTurn, true);
 	assert.equal(b.sentOf("telecom-message")[4]?.options, undefined);
 	assert.match(b.sentOf("telecom-message")[4]?.content ?? "", /without starting a turn/);
+});
+
+test("busy: news reaches the next model call as context, never as a steer; a message to act on still steers", async () => {
+	// A steer that lands while the model writes its last reply makes pi run one more turn to read
+	// it. In real teams that is how cc copies and broadcasts woke agents for nothing: information
+	// must never extend a run that is ending (rule 8), while a request may need acting on now.
+	const proj = makeProject("p-busy-passive");
+	const a = await session(proj);
+	const b = await session(proj);
+	const c = await session(proj);
+	b.ctx.isIdle = () => false;
+	await b.prompt("work on the parser");
+	await a.tool({ action: "send", to: "charlie", cc: "bravo", message: "charlie: the schema is merged" });
+	await a.tool({ action: "broadcast", message: "main is green again" });
+	await a.tool({ action: "send", to: "bravo", message: "bravo: rebase before you push" });
+	await eventually(() => {
+		assert.equal(b.sentOf("telecom-message").length, 2);
+		assert.equal(b.sentOf("telecom-broadcast").length, 1);
+	});
+	const [copy, direct] = b.sentOf("telecom-message");
+	assert.match(copy?.content ?? "", /cc: you/);
+	assert.deepEqual(copy?.options, PASSIVE, "a copy is context for the next model call");
+	assert.deepEqual(b.sentOf("telecom-broadcast")[0]?.options, PASSIVE, "a broadcast too");
+	assert.match(direct?.content ?? "", /rebase before you push/);
+	assert.equal(direct?.options, undefined, "a message to act on is steered into the run");
+	// The recipient named in `to` is woken as before.
+	await eventually(() => assert.equal(c.sentOf("telecom-message")[0]?.options?.triggerTurn, true));
 });
 
 test("message: how to reply is said once per context, and again after a compaction", async () => {
@@ -245,7 +272,7 @@ test("reload: an open ask carries over, and only its intended peer's answer wake
 	track(await replacement.start("reload"));
 	await c.tool({ action: "reply", to: a.id, askId, message: "unrelated" });
 	await eventually(() => assert.equal(replacement.sentOf("telecom-reply").length, 1));
-	assert.equal(replacement.sentOf("telecom-reply")[0]?.options, undefined);
+	assert.deepEqual(replacement.sentOf("telecom-reply")[0]?.options, PASSIVE);
 	await b.tool({ action: "reply", message: "the real answer" });
 	await eventually(() => assert.equal(replacement.sentOf("telecom-reply").length, 2));
 	const late = replacement.sentOf("telecom-reply")[1];

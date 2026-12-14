@@ -74,6 +74,8 @@ test("live scripts: a provider's own refusal stops a run as unavailable; any oth
 	const ended = (stopReason, errorMessage) => [{ type: "message_end", message: { role: "assistant", stopReason, errorMessage } }];
 	assert.throws(() => assertServed(ended("error", "Resource has been exhausted (e.g. check quota).")), ModelUnavailable);
 	assert.throws(() => assertServed(ended("error", "All credentials for model x are temporarily unavailable")), ModelUnavailable);
+	// A proxy that routes to another lab's subscription reports that lab's plan limit.
+	assert.throws(() => assertServed(ended("error", "You have hit your ChatGPT usage limit.")), ModelUnavailable);
 	assert.doesNotThrow(() => assertServed(ended("error", "Invalid JSON schema for tool telecom")), "a rejected schema is telecom's bug");
 	assert.doesNotThrow(() => assertServed(ended("stop")));
 });

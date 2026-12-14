@@ -10,7 +10,7 @@ import { afterEach, test } from "node:test";
 import { lockLines } from "../src/locks.ts";
 import { findProjectRoot } from "../src/project.ts";
 import { isAlive, jobRuns, openTransport, parsePresence, type Presence, processStartTicks, WIRE_VERSION } from "../src/transport.ts";
-import { eventually, makeProject, type Session, session, sleep, stopSessions, withEnv } from "./harness.ts";
+import { eventually, makeProject, PASSIVE, type Session, session, sleep, stopSessions, withEnv } from "./harness.ts";
 
 const jobs: ChildProcess[] = [];
 
@@ -204,7 +204,7 @@ test("a busy holder keeps its lock a while after its process exits, so the next 
 	assert.doesNotMatch(log, new RegExp(`released @cargo: process ${one.pid} exited`), "the first job's exit released only its path claim");
 	await eventually(() => assert.ok(a.sentOf("telecom-claim").some((m) => new RegExp(`Process ${two.pid} exited, so @cargo is released`).test(m.content))));
 	const over = a.sentOf("telecom-claim").find((m) => new RegExp(`Process ${two.pid} exited, so @cargo is released`).test(m.content));
-	assert.equal(over?.options, undefined, "the grace running out was told with the exit: it wakes nobody");
+	assert.deepEqual(over?.options, PASSIVE, "the grace running out was told with the exit: it wakes nobody");
 	assert.equal(told().length, 2, "each exit was told once");
 });
 

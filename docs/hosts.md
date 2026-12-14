@@ -9,6 +9,13 @@ to trip over.
 - `pi.sendMessage(msg)` with no options **steers** the message in while the agent is streaming,
   and appends it without a turn while idle. With `{ triggerTurn: true }` it steers while streaming
   and starts a run while idle. `deliverAs: "nextTurn"` waits for the next user prompt.
+- **A steer ends no run.** After a reply without tool calls the agent loop drains the steering
+  queue, and a steer that arrived while the model wrote that reply (or just after it) makes it
+  take one more turn. With `{ triggerTurn: false }`, `sendCustomMessage` holds the message while
+  the agent streams (`_pendingCustomMessages`) and appends it at every `turn_end` and when the
+  run ends: the next model call of a run that goes on reads it, and a run that is ending ends.
+  Pending messages never make `agent_before_settle` continue on their own. Telecom's `passive`
+  mode uses it; checked in 1.4.0 and 1.10.0, and by `e2e-rpc.mjs`.
 - A `before_agent_start` `message` lands **after** the user prompt of that run, so it is safe for
   the cache.
 - `session_shutdown.reason` is `quit`, `reload`, `new`, `resume` or `fork`. On `reload`, telecom
@@ -49,6 +56,8 @@ packages). `hostOf` tells it apart by API methods pi lacks (`registerTranscriptP
   options, the rest the theme) and `renderResult(result, options, theme, args)`. omp draws its own
   card around them, so `tool.ts` draws no panel there. Message renderers get
   `(message, { expanded }, theme)`, with no `outputPad`.
+- `sendMessage` steers while streaming whatever `triggerTurn` says (omp 19.1), so `passive` keeps
+  passing no options there.
 - `setWidget` and `setStatus` work as in pi. The package manifest is read as `omp ?? pi`.
 - `omp --mode rpc` emits the records the e2e scripts read (`extension_ui_request`, `message_end`,
   `agent_start`/`agent_end`). It has no `--name`, `--no-mcp` or setup in RPC mode, and honours

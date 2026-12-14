@@ -95,7 +95,7 @@ parts only as types, except `turns → lifecycle` for `adoptRepo`). Key lower ed
   |---|---|---|---|
   | `wake` | direct messages, ask answers, handed-on locks, declared-wait news, stalled wait cycles, `pid`-claim job exit | steered | starts turn (wake-limited) |
   | `wake-always` | asks, explicit `/telecom run` human tasks | steered | starts turn |
-  | `passive` | `cc` copies of a `send`, notices, broadcasts, claim/expiry news, exit-grace lapse, mid-run join/leave, expired/gone asks | steered | appended, no turn |
+  | `passive` | `cc` copies of a `send`, notices, broadcasts, claim/expiry news, exit-grace lapse, mid-run join/leave, expired/gone asks | next model call, never extends a run (steered on omp) | appended, no turn |
   | `later` | broadcasts away from this agent's focus | held for next run | held for next run |
   | deferred | `send` with `interrupt: false` | held to `agent_before_settle` (`continue: true`) | delivered as `wake` |
 
@@ -159,7 +159,7 @@ agents did** (`npm run audit`), not from what a few transcripts suggest.
 
 ## Host traps (full list in [docs/hosts.md](docs/hosts.md))
 
-- **pi:** `agent_end` is not final idle (use `agent_before_settle` / `agent_settled`); rebuild session state from `getBranch()`, never `getEntries()`; UUIDv7 session ids share the first 8 chars — use `shortId()` / `idMatches()`, never `id.slice(0, 8)`; call UI only through `ui()` and never cache themed strings; a disposed session throws `"ctx is stale"`, detected by `tick()`.
+- **pi:** a steer that lands while the model writes its last reply makes the run take another turn, so `passive` is sent with `{ triggerTurn: false }` (context appended at the turn's end); `agent_end` is not final idle (use `agent_before_settle` / `agent_settled`); rebuild session state from `getBranch()`, never `getEntries()`; UUIDv7 session ids share the first 8 chars — use `shortId()` / `idMatches()`, never `id.slice(0, 8)`; call UI only through `ui()` and never cache themed strings; a disposed session throws `"ctx is stale"`, detected by `tick()`.
 - **oh-my-pi (`omp`):** gated on `hostOf(pi) === "omp"`. No settle hooks (settles on `agent_end`), `triggerTurn` skips `before_agent_start`, tool needs `OMP_TOOL_FIELDS` (`essential`/`read`), and omp draws its own tool card.
 - **pi-subagents:** foreground children share the parent's pid (`parentSession` header); background children share a runner pid (check `pid === Number(PI_SUBAGENT_RUNNER_PID)` since child processes inherit the env).
 

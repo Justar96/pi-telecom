@@ -9,7 +9,7 @@ import { afterEach, test } from "node:test";
 import { findProjectRoot, findRepo } from "../src/project.ts";
 import { openTransport, processStartTicks, WIRE_VERSION } from "../src/transport.ts";
 import { escapeRegExp } from "../src/util.ts";
-import { eventually, makeProject, makeWorktree, NOTICE_WAIT_MS, PLAIN_THEME, SCRATCH, Session, session, sleep, stopSessions, track, withEnv } from "./harness.ts";
+import { eventually, makeProject, makeWorktree, NOTICE_WAIT_MS, PASSIVE, PLAIN_THEME, SCRATCH, Session, session, sleep, stopSessions, track, withEnv } from "./harness.ts";
 
 // Per test: every live session ticks and reads every presence record, so sessions left over
 // from earlier tests slow later ones until they time out (Windows file I/O especially).
@@ -45,7 +45,7 @@ test("send wakes the peer; broadcast is passive; status shows on the board", asy
 
 	await a.tool({ action: "broadcast", message: "I renamed User.id to User.uid" });
 	await eventually(() => assert.equal(b.sentOf("telecom-broadcast").length, 1));
-	assert.equal(b.sentOf("telecom-broadcast")[0]?.options, undefined, "broadcast does not wake");
+	assert.deepEqual(b.sentOf("telecom-broadcast")[0]?.options, PASSIVE, "broadcast does not wake");
 
 	await b.tool({ action: "status", message: "migrating the db layer" });
 	assert.match((await a.tool({ action: "board" })).text, /task: migrating the db layer/);
@@ -120,7 +120,7 @@ test("a peer's edit to a file you read produces one coalesced change notice", as
 	assert.match(notices[0]?.content ?? "", /edited \(2×\)/, "every edit in the coalescing window is counted");
 	assert.match(notices[0]?.content ?? "", /\+export const b = 20;/, "the excerpt describes the latest edit");
 	assert.match(notices[0]?.content ?? "", /you read this file earlier/);
-	assert.equal(notices[0]?.options, undefined, "passive: never wakes an idle agent");
+	assert.deepEqual(notices[0]?.options, PASSIVE, "passive: never wakes an idle agent");
 	// The board shows what alpha changed recently.
 	assert.match((await b.tool({ action: "board" })).text, /recently changed: untouched\.ts .*shared\.ts/);
 });
@@ -1342,10 +1342,10 @@ test("broadcast with paths: agents working there get it now, the rest at their n
 	await eventually(() => {
 		for (const s of [reader, owner]) assert.equal(s.sentOf("telecom-broadcast").length, 1);
 	});
-	for (const s of [reader, owner]) assert.equal(s.sentOf("telecom-broadcast")[0]?.options, undefined, "near: delivered now");
+	for (const s of [reader, owner]) assert.deepEqual(s.sentOf("telecom-broadcast")[0]?.options, PASSIVE, "near: delivered now");
 	await a.tool({ action: "broadcast", message: "everyone: main is green again" });
 	await eventually(() => assert.equal(far.sentOf("telecom-broadcast").length, 1));
-	assert.equal(far.sentOf("telecom-broadcast")[0]?.options, undefined, "a broadcast without paths concerns everyone");
+	assert.deepEqual(far.sentOf("telecom-broadcast")[0]?.options, PASSIVE, "a broadcast without paths concerns everyone");
 	assert.match(far.sentOf("telecom-broadcast")[0]?.content ?? "", /main is green again/, "far: the one about src/db is held for its next run");
 	const run = await far.prompt("carry on with the docs");
 	assert.match(run?.message?.content ?? "", /Broadcast from alpha — about src\/db\/\*\*\*\*\n\nthe users table/);
@@ -1367,7 +1367,7 @@ test("broadcast with paths: a path in a worktree concerns whoever works on the s
 	await b.read(join(wtB, "src", "db", "schema.ts"));
 	await a.tool({ action: "broadcast", paths: [join(wtA, "src", "db", "schema.ts")], message: "schema.ts gains tenant_id" });
 	await eventually(() => assert.equal(b.sentOf("telecom-broadcast").length, 1));
-	assert.equal(b.sentOf("telecom-broadcast")[0]?.options, undefined, "the same file in another worktree: delivered now");
+	assert.deepEqual(b.sentOf("telecom-broadcast")[0]?.options, PASSIVE, "the same file in another worktree: delivered now");
 	await sleep(100);
 	assert.equal(far.sentOf("telecom-broadcast").length, 0, "held for its next run");
 	const realNow = Date.now.bind(Date);

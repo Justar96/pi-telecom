@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { openTransport, parseEnvelope, WIRE_VERSION } from "../src/transport.ts";
-import { eventually, makeProject, SCRATCH, Session, session, sleep, stopSessions, track } from "./harness.ts";
+import { eventually, makeProject, PASSIVE, SCRATCH, Session, session, sleep, stopSessions, track } from "./harness.ts";
 
 afterEach(stopSessions);
 
@@ -98,7 +98,7 @@ test("ask: an expired one is reported passively, and a later answer still arrive
 	const notice = a.sentOf("telecom-reply")[0];
 	assert.match(notice?.content ?? "", /^\*\*📡 bravo did not answer your ask\*\* "slow one"/);
 	assert.match(notice?.content ?? "", /telecom\(\{ action: "ask", to: "bravo", message: "…" \}\)/);
-	assert.equal(notice?.options, undefined, "passive: it never wakes the asker");
+	assert.deepEqual(notice?.options, PASSIVE, "passive: it never wakes the asker");
 	await eventually(() => assert.equal(b.sentOf("telecom-ask").length, 1));
 	await b.tool({ action: "reply", askId: lastAskId(b), message: "done now" });
 	await eventually(() => assert.equal(a.sentOf("telecom-reply").length, 2));
@@ -115,7 +115,7 @@ test("ask: one open over a /reload still expires with its notice in the new runt
 	await eventually(() => assert.equal(replacement.sentOf("telecom-reply").length, 1));
 	const notice = replacement.sentOf("telecom-reply")[0];
 	assert.match(notice?.content ?? "", /^\*\*📡 bravo did not answer your ask\*\* "tell me when merged"/);
-	assert.equal(notice?.options, undefined, "passive, as without the reload");
+	assert.deepEqual(notice?.options, PASSIVE, "passive, as without the reload");
 	await eventually(() => assert.equal(b.sentOf("telecom-ask").length, 1));
 	await b.tool({ action: "reply", askId: lastAskId(b), message: "merged" });
 	await eventually(() => assert.equal(replacement.sentOf("telecom-reply").length, 2));
@@ -144,7 +144,7 @@ test("ask: the peer leaving is reported passively", async () => {
 	const notice = a.sentOf("telecom-reply")[0];
 	assert.match(notice?.content ?? "", /bravo did not answer your ask\*\* "report back"/);
 	assert.match(notice?.content ?? "", /session ended before it answered/);
-	assert.equal(notice?.options, undefined);
+	assert.deepEqual(notice?.options, PASSIVE);
 });
 
 test("wire: `async` is kept only on an ask, and only as true", () => {

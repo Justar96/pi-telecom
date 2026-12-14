@@ -358,6 +358,58 @@ function auditMessages(entries, calls) {
 	}
 }
 
+/**
+ * How soon after news reached an agent between runs a model turn counts as one the news made pi
+ * take: a steer that lands while the model writes its last reply is read at once (seconds).
+ */
+const TAIL_MS = 60_000;
+
+/** Information, never a wake-up (rule 8): a `cc` copy, a broadcast, a change notice, a team update. */
+function isPassiveNews(e) {
+	if (e.type !== "custom_message" || typeof e.content !== "string") return false;
+	if (e.customType === "telecom-message") return messageKind(e.content) === "copy";
+	return e.customType === "telecom-broadcast" || e.customType === "telecom-change" || e.customType === "telecom-brief";
+}
+
+/** A model reply's prompt: every token it read, cached or not. */
+const promptTokens = (message) => (message.usage?.input ?? 0) + (message.usage?.cacheRead ?? 0) + (message.usage?.cacheWrite ?? 0);
+
+/**
+ * News that reached an agent between runs, and the model turns it was followed by that nothing else
+ * asked for: no wake-up, prompt or message to act on in the same gap. Before 0.10.1 such news was
+ * steered into a run, and one that landed while the model wrote its last reply made pi take one
+ * more turn to read it, the agent's whole context read again. Several in one gap count once, at
+ * the last.
+ */
+function auditPassive(entries) {
+	const p = sum.passive;
+	for (let i = 0; i < entries.length; i++) {
+		const e = entries[i];
+		if (!isPassiveNews(e) || !idleAt(entries, i)) continue;
+		p.between++;
+		const gap = [];
+		for (let j = i - 1; j >= 0 && !entries[j].message; j--) gap.push(entries[j]);
+		let j = i + 1;
+		for (; j < entries.length && !entries[j].message; j++) gap.push(entries[j]);
+		if (entries.slice(i + 1, j).some(isPassiveNews)) continue;
+		if (gap.some((g) => WAKERS.has(g.customType) && !isPassiveNews(g))) continue;
+		if (entries[j]?.message?.role !== "assistant" || at(entries[j]) - at(e) > TAIL_MS) continue;
+		p.extended++;
+		const calls = [];
+		for (let k = j; k < entries.length; k++) {
+			const message = entries[k].message;
+			if (!message || message.role === "toolResult") continue;
+			if (message.role !== "assistant") break;
+			p.tokens += promptTokens(message);
+			for (const part of message.content ?? []) if (part.type === "toolCall") calls.push(part);
+			if (message.stopReason !== "toolUse") break;
+		}
+		if (calls.length === 0) p.none++;
+		else if (calls.every((c) => c.name === "telecom")) p.telecomOnly++;
+		else p.other++;
+	}
+}
+
 /** Declared waits in one session: the calls that declare, clear and end them, telecom's news of an
  *  awaited teammate, and what an idle agent did in the run a teammate's finished run started. */
 function auditWaits(entries, results) {
@@ -576,6 +628,7 @@ const sum = {
 		direct: { runs: 0, none: 0, telecomOnly: 0, other: 0 },
 		group: { runs: 0, none: 0, telecomOnly: 0, other: 0 },
 	},
+	passive: { between: 0, extended: 0, none: 0, telecomOnly: 0, other: 0, tokens: 0 },
 };
 
 const HINT = /Peers still see your task as [^\n]*?\(set (?:(\d+)d )?(?:(\d+)h )?(?:(\d+)m)?/;
@@ -686,6 +739,7 @@ for (const file of sessionFiles()) {
 	auditLocks(entries, calls);
 	auditPromptTasks(entries);
 	auditMessages(entries, calls);
+	auditPassive(entries);
 }
 
 if (sum.sessions === 0) {
@@ -791,4 +845,12 @@ line("idle runs one message started: to it alone, to several", `${msgs.direct.ru
 line("  to it alone: no tool call / telecom calls only / other tools", outcome(msgs.direct));
 line("  to several: no tool call / telecom calls only / other tools", outcome(msgs.group));
 line("send calls copying teammates (cc), agents copied", `${msgs.ccSends}, ${msgs.ccNames}`);
-line("  copies that reached an idle agent (no run started)", msgs.copiesIdle);
+line("  copies that reached an agent between runs", msgs.copiesIdle);
+
+const passive = sum.passive;
+const turns = (n) => pct(n, passive.extended);
+console.log("\npassive news (copies, broadcasts, change notices, team updates)");
+line("reached an agent between runs", passive.between);
+line("  followed by a turn nothing else asked for", `${passive.extended} (${pct(passive.extended, passive.between)})`);
+line("    that turn: no tool call / telecom calls only / other tools", `${passive.none} / ${passive.telecomOnly} / ${passive.other} (${[passive.none, passive.telecomOnly, passive.other].map(turns).join(" / ")})`);
+line("    prompt tokens those turns read", passive.tokens);

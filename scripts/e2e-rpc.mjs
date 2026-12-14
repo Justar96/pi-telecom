@@ -311,6 +311,35 @@ try {
 		answeredAt !== -1 && deferredAt > answeredAt && run[deferredAt]?.type === "entry_appended" && continuedAt > deferredAt && settledAt > continuedAt,
 		`first answer at ${answeredAt}, deferred at ${deferredAt} (${run[deferredAt]?.type}), continuation at ${continuedAt}, settled at ${settledAt}`);
 
+	// Information never extends a run (rule 8). A copy that arrives while the model writes its last
+	// reply was steered in, and pi took one more turn to read it; it is now context, appended as the
+	// turn ends. One that arrives during a tool call still reaches the next model call.
+	await worker.command("/telecom-test hold");
+	const tailOffset = worker.records.length;
+	worker.send({ type: "prompt", message: "hold the last reply" });
+	await worker.waitFor((r) => r.type === "message_start" && r.message?.role === "assistant", 10_000, tailOffset);
+	sendEnvelope("task-leader", "task-worker", "a copy while the last reply is written", { fyi: true });
+	await inboxDrained("task-worker", 10_000);
+	await worker.command("/telecom-test release");
+	await worker.waitFor(settled, 10_000, tailOffset);
+	const tail = worker.records.slice(tailOffset);
+	const replies = tail.filter((r) => r.type === "message_end" && r.message?.role === "assistant");
+	const copyAt = tail.findIndex((r) => customMessage(r)?.customType === "telecom-message" && /a copy while the last reply is written/.test(JSON.stringify(customMessage(r).content)));
+	check("a copy that arrives during a run's last reply is kept, and does not extend the run",
+		replies.length === 1 && copyAt !== -1 && copyAt < tail.findIndex(settled),
+		`replies ${replies.length}, copy at ${copyAt}, settled at ${tail.findIndex(settled)}`);
+	await worker.command("/telecom-test tool");
+	const midOffset = worker.records.length;
+	worker.send({ type: "prompt", message: "run a slow tool, then answer" });
+	await worker.waitFor((r) => r.type === "tool_execution_start", 10_000, midOffset);
+	sendEnvelope("task-leader", "task-worker", "fixture-probe: a copy during the tool call", { fyi: true });
+	await inboxDrained("task-worker", 10_000);
+	await worker.waitFor(settled, 20_000, midOffset);
+	const answer = worker.records.slice(midOffset).filter((r) => r.type === "message_end" && r.message?.role === "assistant" && r.message.stopReason === "stop");
+	check("a copy that arrives during a tool call is read by the run's next model call",
+		answer.length === 1 && /Saw the probe/.test(JSON.stringify(answer[0].message.content)),
+		JSON.stringify(answer.map((r) => r.message.content)));
+
 	// A second real boundary also has a draft from an earlier-loaded extension. Neither
 	// extension's message may replace the other's, and both must reach the continuation.
 	await worker.command("/telecom-test hold");

@@ -13,7 +13,7 @@ import { findProjectRoot } from "../src/project.ts";
 import { PLAIN } from "../src/render.ts";
 import { openTransport, type Presence, parsePresence, processStartTicks, readStartTicks, settleDepartures, WIRE_VERSION } from "../src/transport.ts";
 import { widgetLines } from "../src/view.ts";
-import { eventually, makeProject, session, sleep, stopSessions, withEnv } from "./harness.ts";
+import { eventually, makeProject, PASSIVE, session, sleep, stopSessions, withEnv } from "./harness.ts";
 
 afterEach(stopSessions);
 
@@ -311,7 +311,7 @@ test("mid-run: a teammate joining or leaving reaches a busy model as a passive t
 	const joined = a.sentOf("telecom-brief")[0];
 	assert.match(joined?.content ?? "", /team update/);
 	assert.match(joined?.content ?? "", /• joined: charlie/);
-	assert.equal(joined?.options, undefined, "passive: steered into the run, never a new turn");
+	assert.deepEqual(joined?.options, PASSIVE, "passive: read at the run's next model call, never a new turn");
 	await b.stop();
 	await eventually(() => assert.equal(a.sentOf("telecom-brief").length, 2));
 	assert.match(a.sentOf("telecom-brief")[1]?.content ?? "", /• bravo left \(its claims src\/api\/\*\* are free\)/);

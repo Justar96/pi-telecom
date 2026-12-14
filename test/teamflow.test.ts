@@ -12,7 +12,7 @@ import { routeOf } from "../src/render.ts";
 import { findRepo } from "../src/project.ts";
 import { openTransport, parseEnvelope, type Presence, WIRE_VERSION } from "../src/transport.ts";
 import { withoutSelfName } from "../src/util.ts";
-import { eventually, makeProject, makeWorktree, type Session, session, sleep, stopSessions } from "./harness.ts";
+import { eventually, makeProject, makeWorktree, PASSIVE, type Session, session, sleep, stopSessions } from "./harness.ts";
 
 afterEach(stopSessions);
 
@@ -84,7 +84,7 @@ test("send: a cc copy is information — read, never woken by, and said once wha
 	assert.match(toCharlie?.content ?? "", /^\*\*📡 Message from alpha — to bravo; cc: you, delta\*\*\n\n/);
 	assert.match(toCharlie?.content ?? "", /You are cc'd: this is for your information, and nothing is asked of you\./);
 	assert.doesNotMatch(toCharlie?.content ?? "", /Reply only if needed/);
-	assert.equal(toCharlie?.options?.triggerTurn, undefined, "a copy never starts a turn");
+	assert.deepEqual(toCharlie?.options, PASSIVE, "a copy never starts a turn");
 	assert.equal(toCharlie?.details.cc, true);
 	// What a cc is, is said once per context.
 	await a.tool({ action: "send", to: "bravo", cc: "charlie", message: "and the archive hash" });
@@ -96,7 +96,7 @@ test("send: a cc copy is information — read, never woken by, and said once wha
 	assert.match(b.sentOf("telecom-message")[2]?.content ?? "", /^\*\*📡 Message from alpha — also to charlie; cc: delta\*\*/);
 	await eventually(() => assert.equal(d.sentOf("telecom-message").length, 2));
 	assert.match(d.sentOf("telecom-message")[1]?.content ?? "", /^\*\*📡 Message from alpha — to bravo, charlie; cc: you\*\*/);
-	assert.equal(d.sentOf("telecom-message")[1]?.options?.triggerTurn, undefined);
+	assert.deepEqual(d.sentOf("telecom-message")[1]?.options, PASSIVE);
 });
 
 test("send: cc alone tells without asking anyone; a name in both stays asked; a bad cc sends nothing", async () => {
@@ -108,7 +108,7 @@ test("send: cc alone tells without asking anyone; a name in both stays asked; a 
 	assert.ok(!only.isError, only.text);
 	await eventually(() => assert.equal(b.sentOf("telecom-message").length, 1));
 	await eventually(() => assert.equal(c.sentOf("telecom-message").length, 1));
-	assert.equal(b.sentOf("telecom-message")[0]?.options?.triggerTurn, undefined);
+	assert.deepEqual(b.sentOf("telecom-message")[0]?.options, PASSIVE);
 	assert.match(b.sentOf("telecom-message")[0]?.content ?? "", /^\*\*📡 Message from alpha — cc: you, charlie\*\*/);
 	// Asked beats told: bravo is in both, and is asked once.
 	const both = await a.tool({ action: "send", to: "bravo", cc: "bravo, alpha", message: "your turn" });

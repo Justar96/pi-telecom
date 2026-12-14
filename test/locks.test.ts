@@ -13,7 +13,7 @@ import { findProjectRoot } from "../src/project.ts";
 import { Runtime } from "../src/runtime.ts";
 import { CLAIMS_CAP, openTransport, parsePresence, type Presence, processStartTicks, WIRE_VERSION, wireOrder } from "../src/transport.ts";
 import { createWaiting } from "../src/waiting.ts";
-import { eventually, makeProject, makeWorktree, Session, session, sleep, stopSessions, track, withEnv } from "./harness.ts";
+import { eventually, makeProject, makeWorktree, PASSIVE, Session, session, sleep, stopSessions, track, withEnv } from "./harness.ts";
 
 afterEach(stopSessions);
 
@@ -434,7 +434,7 @@ test("race: two sessions that take one free lock at once settle on the earlier c
 		const told = b.sentOf("telecom-claim")[0];
 		assert.match(told?.content ?? "", /📡 @cargo is not yours after all: zulu took it at the same moment, first/);
 		assert.match(told?.content ?? "", /back at the front of the line.*telecom\(\{ action: "release", paths: \["@cargo"\] \}\)/s);
-		assert.equal(told?.options, undefined, "passive: news, not a wake-up");
+		assert.deepEqual(told?.options, PASSIVE, "passive: news, not a wake-up");
 	} finally {
 		t.removePresence("race-session-0001");
 	}
@@ -609,7 +609,7 @@ test("race: a lock taken from the line and then lost to an earlier claim is told
 	try {
 		await eventually(() => assert.equal(takeBacks(b).length, 1));
 		assert.match(takeBacks(b)[0]?.content ?? "", /@cargo is not yours after all: zulu took it at the same moment, first/);
-		assert.equal(takeBacks(b)[0]?.options, undefined, "passive");
+		assert.deepEqual(takeBacks(b)[0]?.options, PASSIVE, "passive");
 		assert.deepEqual(published(b)?.claims, []);
 		assert.deepEqual(published(b)?.queued, [{ pattern: "@cargo", since: place }], "back at the place it queued at, ahead of charlie");
 		assert.match((await c.tool({ action: "board" })).text, /@cargo — zulu \(queue: bravo, you\)/);

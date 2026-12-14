@@ -147,7 +147,7 @@ The footer is set only when its text changes: every `setStatus` redraws the TUI.
 |---|---|---|---|
 | `wake` | direct messages, answers to this agent's asks, a lock handed to a waiter, news of a teammate it declared it waits for (its run ended, it left, it stalled), a wait cycle whose members all stalled, the exit of a process a claim is tied to (one notice per heartbeat) | steered in | starts a turn (wake-limited) |
 | `wake-always` | asks and explicit human team tasks | steered in | starts a turn |
-| `passive` | `cc` copies of a `send`, notices, broadcasts, claim news, a lock released when its grace after an exit ran out, mid-run team updates, an ask that expired or whose peer left, an answer to no ask this agent knows | steered in | appended, no turn |
+| `passive` | `cc` copies of a `send`, notices, broadcasts, claim news, a lock released when its grace after an exit ran out, mid-run team updates, an ask that expired or whose peer left, an answer to no ask this agent knows | read by the run's next model call; a run that is ending ends (`PASSIVE_DELIVERY`; steered in on omp) | appended, no turn |
 | `later` | broadcasts about paths away from this agent's work | held for the next run | held for the next run |
 | deferred | a direct message sent with `interrupt: false` | held to the end of the run (`agent_before_settle` entries, `continue: true`), or `wake` at `agent_settled` | delivered as `wake` |
 

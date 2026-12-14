@@ -219,7 +219,45 @@ test("audit: what a run did that one message started in an idle agent, alone or 
 	assert.equal(value(lines, "to it alone: no tool call / telecom calls only / other tools"), "0 / 0 / 1 (0% / 0% / 100%)");
 	assert.equal(value(lines, "to several: no tool call / telecom calls only / other tools"), "1 / 1 / 0 (50% / 50% / 0%)");
 	assert.equal(value(lines, "send calls copying teammates (cc), agents copied"), "1, 2");
-	assert.equal(value(lines, "copies that reached an idle agent (no run started)"), "1");
+	assert.equal(value(lines, "copies that reached an agent between runs"), "1");
+});
+
+test("audit: news between runs, and the turns it made pi take that nothing else asked for", () => {
+	const used = (min: number, parts: Part[], prompt: number): Entry => {
+		const e = assistant(min, parts, parts.length ? "" : "read it");
+		(e.message as Entry).usage = { input: 10, cacheRead: prompt - 10, cacheWrite: 0, output: 5 };
+		return e;
+	};
+	const news: Entry[] = [
+		{ type: "session", id: "s4", timestamp: new Date(T0).toISOString(), cwd: "/p" },
+		assistant(1, [call("s0", { action: "status", message: "reviewing" })]),
+		result(1, "s0", "status set", { ok: true }),
+		assistant(1, [], "done"),
+		// Steered in as the last reply was written: one more turn, with nothing to do.
+		notice(1, "telecom-message", "**📡 Message from alpha — to charlie; cc: you**\n\nmerged"),
+		used(1, [], 1_000),
+		// A broadcast its human's next prompt finds: no turn of its own.
+		notice(3, "telecom-broadcast", "**📡 Broadcast from alpha**\n\nmain is green"),
+		entry(4, { type: "message", message: { role: "user", content: [{ type: "text", text: "next" }] } }),
+		assistant(4, [], "ok"),
+		// A message to act on in the same gap: the turn is its.
+		notice(5, "telecom-message", "**📡 Message from alpha — to charlie; cc: you**\n\nfyi"),
+		notice(5, "telecom-message", "**📡 Message from alpha**\n\nrebase"),
+		assistant(5, [], "rebased"),
+		// Two notices in one gap, then a turn that works: counted once.
+		notice(7, "telecom-change", "**📡 bravo changed a file you are working with**"),
+		notice(7, "telecom-brief", "📡 Team update: charlie joined"),
+		used(7, [call("t1", { command: "git pull" }, "bash")], 2_000),
+		result(7, "t1", "ok", {}, false, "bash"),
+		used(7, [], 2_000),
+	];
+	const { status, out } = audit([news]);
+	assert.equal(status, 0, out);
+	const lines = sections(out).get("passive news (copies, broadcasts, change notices, team updates)");
+	assert.equal(value(lines, "reached an agent between runs"), "5");
+	assert.equal(value(lines, "followed by a turn nothing else asked for"), "2 (40%)");
+	assert.equal(value(lines, "that turn: no tool call / telecom calls only / other tools"), "1 / 0 / 1 (50% / 0% / 50%)");
+	assert.equal(value(lines, "prompt tokens those turns read"), "5000");
 });
 
 test("audit: no session with a telecom call is a missing precondition (exit 2)", () => {

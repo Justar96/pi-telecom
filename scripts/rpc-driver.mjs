@@ -147,7 +147,7 @@ export const isStatus = (re) => (r) =>
  * says nothing about telecom: live scripts stop and exit 2, never pass. Any other model error
  * still fails their checks, since a tool schema the provider rejects is telecom's bug.
  */
-const UNAVAILABLE = /quota|exhausted|temporarily unavailable|credentials|rate.?limit|overloaded|\b(429|503|529)\b/i;
+const UNAVAILABLE = /quota|exhausted|temporarily unavailable|credentials|rate.?limit|usage limit|overloaded|\b(429|503|529)\b/i;
 
 export class ModelUnavailable extends Error {}
 

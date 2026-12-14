@@ -15,6 +15,7 @@ import { type BoardScope, type BriefState, renderBoard, renderBrief } from "./bo
 import { CALLSIGN_PATTERN } from "./callsign.ts";
 import { readConfig, type TelecomConfig } from "./config.ts";
 import { isResource, sameResource } from "./glob.ts";
+import { type Host, hostOf } from "./host.ts";
 import { createAskLedger } from "./ledger.ts";
 import { type LogEntry, type LogKind, TeamLog } from "./log.ts";
 import { callsignsOf } from "./locks.ts";
@@ -109,12 +110,22 @@ const LATER_LINE_CAP = 160;
  * steered in at once rather than dropped: the sender said it could wait, not that it could vanish.
  */
 const DEFERRED_CAP = 12;
+/**
+ * How pi takes a `passive` message (rule 8): as context, never as a steer. A steer that lands while
+ * the model writes its last reply, or just after it, makes pi run one more turn to read it: in real
+ * teams 224 `cc` copies, broadcasts and notices each bought a whole extra turn that way (most made
+ * no tool call), with the agent's full context read again. With `triggerTurn: false` pi holds it
+ * while it streams and appends it at the end of the current turn, so the next model call of a run
+ * that goes on reads it as a steer would, and a run that is ending ends; idle, it is appended as
+ * before. omp steers it either way (`host.ts`), so there it is sent as it always was.
+ */
+const PASSIVE_DELIVERY = { triggerTurn: false } as const;
 
 /**
  * How a message reaches the model (AGENTS.md, "Delivery to the model"). `wake` starts a turn when
  * idle (steers it in when busy) within the wake limit; `wake-always` ignores the limit, for asks
- * and explicit human tasks; `passive` steers it in when busy and appends it silently when idle;
- * `later` holds it for this agent's next run.
+ * and explicit human tasks; `passive` reaches a busy agent's next model call (`PASSIVE_DELIVERY`)
+ * and is appended silently when idle; `later` holds it for this agent's next run.
  */
 /** A peer's direct message, as delivered or held for the end of a run (`interrupt: false`). */
 export interface HeldMessage {
@@ -166,6 +177,8 @@ function messageText(msg: HeldMessage, note: string, self: string, first: (key: 
 
 export class Runtime {
 	readonly pi: ExtensionAPI;
+	/** Which agent loaded telecom: how a message reaches the model differs (`PASSIVE_DELIVERY`). */
+	readonly host: Host;
 	cfg: TelecomConfig = readConfig();
 	/** The human's choice (or the environment's): off means no connection until `/telecom on`. */
 	enabled = !this.cfg.disabled;
@@ -258,6 +271,7 @@ export class Runtime {
 
 	constructor(pi: ExtensionAPI) {
 		this.pi = pi;
+		this.host = hostOf(pi);
 		this.on = ((event: string, handler: (event: unknown, ctx: ExtensionContext) => unknown) =>
 			pi.on(event as never, ((ev: unknown, ctx: ExtensionContext) => {
 				try {
@@ -631,10 +645,8 @@ export class Runtime {
 			const note = needsWake && !wake ? `\n\n${this.wakeLimitNote()}` : "";
 			// Noted before sending: the run it starts must find it owed, however soon it answers.
 			if (wake && idle) this.noteWake(content, details);
-			this.pi.sendMessage(
-				{ customType, content: content + note, display: true, details },
-				wake ? { triggerTurn: true } : undefined,
-			);
+			const options = wake ? { triggerTurn: true } : mode === "passive" && this.host === "pi" ? PASSIVE_DELIVERY : undefined;
+			this.pi.sendMessage({ customType, content: content + note, display: true, details }, options);
 			return true;
 		} catch (error) {
 			this.report("deliver", error);
