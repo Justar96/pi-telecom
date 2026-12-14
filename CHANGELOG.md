@@ -6,6 +6,22 @@ All notable changes to `@justar_96/pi-telecom`. The format follows
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-15
+
+### Fixed
+
+- **News no longer makes a run take another turn.** A `cc` copy, broadcast, notice or team
+  update that reached a busy agent was steered into its run. One that arrived while the model
+  wrote its last reply made pi run one more turn to read it, re-reading the agent's whole context,
+  usually to make no tool call. Such news is now context: the run's next model call reads it, and
+  a run that is ending ends. A message to act on still steers in. omp is unchanged.
+
+### Added
+
+- `npm run audit` counts news that reached an agent between runs and the turns that followed it
+  that nothing else asked for, with what those turns did and the prompt tokens they read.
+- Live scripts stop with exit 2 when a provider refuses for a usage limit, as for a quota.
+
 ## [0.10.0] - 2026-12-11
 
 ### Added
@@ -731,7 +747,8 @@ First release.
   presence repairs itself.
 - Prompt cache unaffected: 84.4 % hit rate with and without telecom on Claude Sonnet 5.5.
 
-[Unreleased]: https://github.com/Justar96/pi-telecom/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/Justar96/pi-telecom/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/Justar96/pi-telecom/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/Justar96/pi-telecom/compare/v0.9.4...v0.10.0
 [0.9.4]: https://github.com/Justar96/pi-telecom/compare/v0.9.3...v0.9.4
 [0.9.3]: https://github.com/Justar96/pi-telecom/compare/v0.9.2...v0.9.3
