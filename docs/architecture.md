@@ -59,10 +59,10 @@ Keep it current: a behaviour change updates the section it touches, in the same 
 - **`recent`** keeps `RECENT_CAP` edits inside the repository and `RECENT_OUTSIDE_CAP` outside,
   counted apart: `checkoutsOf` reads the former, and notes written elsewhere must not push them
   out.
-- **Session names.** `Runtime.nameSession` names the pi session `📡 <callsign> · <task>` when a
+- **Session names.** `Runtime.nameSession` names the pi session `» <callsign> · <task>` when a
   run ends, on the heartbeat and on `/telecom name` (never on every `status`: each change is an
-  entry in the session file). A name not starting with `AUTO_NAME_MARK` is the human's and is
-  never replaced; `publish` leaves telecom's own name out of `Presence.name`, which peers address
+  entry in the session file). A name starting with neither `AUTO_NAME_MARK` nor
+  `OLD_AUTO_NAME_MARK` (`📡 `, before 0.11) is the human's and is never replaced; `publish` leaves telecom's own name out of `Presence.name`, which peers address
   a session by. Without a task (after a restart) the name keeps the task it had. Off with
   `PI_TELECOM_SESSION_NAME=off`; never for subagents.
 - **The task.** `Runtime.persistTask` writes a `telecom-task` entry (`task`, `at`, `session`,
@@ -104,7 +104,7 @@ Keep it current: a behaviour change updates the section it touches, in the same 
   | `message`, `answer` | `unblocks: true` | ends the recipient's declared wait on the sender |
   | `message` | `group` | the callsigns of every recipient of a `send` to several (`to` and `cc`) |
   | `message` | `cc` | those of them sent it as a copy, to know rather than act |
-  | `message` | `fyi: true` | this copy is a `cc`: delivered `passive`, never deferred, and it ends no wait |
+  | `message` | `fyi: true` | this copy is a `cc` (of a `send`, or of an `ask`, which its text then says): delivered `passive`, never deferred, and it ends no wait |
 
 - **Event topics:** `file.changed`; `claim.contested` (`lane: true` when the edit was in another
   checkout and nothing was held back); `claim.released` (also sent to peers queued for a released
@@ -147,7 +147,7 @@ The footer is set only when its text changes: every `setStatus` redraws the TUI.
 |---|---|---|---|
 | `wake` | direct messages, answers to this agent's asks, a lock handed to a waiter, news of a teammate it declared it waits for (its run ended, it left, it stalled), a wait cycle whose members all stalled, the exit of a process a claim is tied to (one notice per heartbeat) | steered in | starts a turn (wake-limited) |
 | `wake-always` | asks and explicit human team tasks | steered in | starts a turn |
-| `passive` | `cc` copies of a `send`, notices, broadcasts, claim news, a lock released when its grace after an exit ran out, mid-run team updates, an ask that expired or whose peer left, an answer to no ask this agent knows | read by the run's next model call; a run that is ending ends (`PASSIVE_DELIVERY`; steered in on omp) | appended, no turn |
+| `passive` | `cc` copies of a `send` or an `ask`, notices, broadcasts, claim news, a lock released when its grace after an exit ran out, mid-run team updates, an ask that expired or whose peer left, an answer to no ask this agent knows | read by the run's next model call; a run that is ending ends (`PASSIVE_DELIVERY`; steered in on omp) | appended, no turn |
 | `later` | broadcasts about paths away from this agent's work | held for the next run | held for the next run |
 | deferred | a direct message sent with `interrupt: false` | held to the end of the run (`agent_before_settle` entries, `continue: true`), or `wake` at `agent_settled` | delivered as `wake` |
 
@@ -294,7 +294,7 @@ departed session's entries are read for `LOG_RETENTION_MS`.
   how-it-works, and never the agent's own words said back (rule 9). `outputSchema` stays
   `{ ok, ... }`: codemode writes it into its own tool description, which every such session pays for.
 - **The transcript draws the facts.** `renderResult` builds the rows the human sees from `details`
-  (`factRows`): ✓ what was done, ◷ a lock waited for, ⚠ news (a lane overlap, a lost race, each kind
+  (`factRows`): ✓ what was done, ◌ a lock waited for, ! news (a lane overlap, a lost race, each kind
   of pattern not claimed, a teammate that waits for this agent, a wait cycle). The text written for
   the model is never parsed: expanded, it follows word for word, muted, so its wording can change
   without breaking the view. Where both say the same sentence (a lane overlap, a claim held back),
@@ -303,5 +303,10 @@ departed session's entries are read for `LOG_RETENTION_MS`.
   without these facts. Each action's rows need a field older results lack (`sent`, `hint`, `task`,
   `claimed`, `claims`; a reply or a broadcast had all it needs already); without it, the text is
   shown as it is, muted. Nothing is guessed from it.
+- **One look.** A header is bold; what came of it hangs from it on branches (`tree`) and is quieter,
+  a subagent's quieter still. Marks such as 📡 and ⚠ are for the model's text and are taken off
+  on screen (`unmarked`): an emoji's width differs by terminal, which breaks the rails. Long text
+  folds by screen rows.
 - **The board and the log** are the answer the call asked for: their text is the view, styled
-  (`styleBoard`). A failure shows its text whole: a refusal says what to do next, for the human too.
+  (`styleBoard`, `styleLog`). The board's text is read back into agents and their details, so a
+  change to its line forms in `board.ts` needs the same change there; an unknown line is kept as it is. A failure shows its text whole: a refusal says what to do next, for the human too.

@@ -31,6 +31,10 @@ import {
 	type StateKind,
 	stateMark,
 	styleBoard,
+	tilde,
+	type Line,
+	unmarked,
+	quietCallsign,
 } from "./render.ts";
 import type { Presence } from "./transport.ts";
 import { elapsed, plural } from "./util.ts";
@@ -45,6 +49,10 @@ const NAME_CAP = 16;
 const NARROW = 60;
 /** Rows the board panel keeps for its frame (rules, title, hints) and for the chat above it. */
 const PANEL_CHROME_ROWS = 12;
+/** A widget row gives its task at least this many columns before anything on its right. */
+const TASK_MIN = 24;
+/** A claim in the widget takes at most this many columns: its end says which, its start is the same for all. */
+const CLAIM_CAP = 28;
 /** A widget row names the tool a busy agent is in with at most this many columns. */
 const STEP_TOOL_CAP = 12;
 
@@ -82,7 +90,7 @@ export function usage(command: CommandSpec): string {
 export function helpText(): string {
 	const usages = COMMANDS.map((c) => `/telecom ${usage(c)}`);
 	const width = Math.max(...usages.map((u) => u.length)) + 2;
-	return ["📡 telecom commands", ...COMMANDS.map((c, i) => `${(usages[i] ?? "").padEnd(width)}${c.about}`)].join("\n");
+	return ["telecom commands", ...COMMANDS.map((c, i) => `${(usages[i] ?? "").padEnd(width)}${c.about}`)].join("\n");
 }
 
 // ------------------------------------------------------------------ the footer
@@ -96,10 +104,10 @@ export interface StatusInput {
 	asks: number;
 }
 
-/** `📡 alpha · 2 peers (1 busy) · 1 claim · 1 ask waiting`; the words are the same with or without colour. */
+/** `telecom alpha · 2 peers (1 busy) · 1 claim · 1 ask waiting`; the words are the same with or without colour. */
 export function statusText(s: StatusInput, paint: Paint): string {
 	const sep = paint.fg("dim", " · ");
-	const parts = [`📡 ${callsignText(paint, s.callsign)}`];
+	const parts = [`${paint.fg("muted", "telecom")} ${callsignText(paint, s.callsign)}`];
 	let who: string;
 	if (s.peers === 0) who = paint.fg("dim", "solo");
 	else who = paint.fg("muted", plural(s.peers, "peer")) + (s.busy > 0 ? paint.fg("success", ` (${s.busy} busy)`) : "");
@@ -112,7 +120,7 @@ export function statusText(s: StatusInput, paint: Paint): string {
 
 /** The footer while telecom is off in this session. */
 export function offStatus(paint: Paint, why?: string): string {
-	return paint.fg("dim", `📡 off${why ? ` (${why})` : ""}`);
+	return paint.fg("dim", `telecom off${why ? ` (${why})` : ""}`);
 }
 
 // ------------------------------------------------------------------ the live widget
@@ -139,55 +147,85 @@ function stateWord(peer: Presence, kind: StateKind, now: number): string {
 	return kind === "waiting" ? "wait" : kind;
 }
 
+/** `~/a/b/c/d/**` as `…/c/d/**`: as many of its last folders as fit `CLAIM_CAP`. */
+export function shortPath(path: string): string {
+	const shown = tilde(path);
+	if (visibleWidth(shown) <= CLAIM_CAP) return shown;
+	const parts = shown.split("/");
+	let tail = parts.pop() ?? "";
+	while (parts.length > 0 && visibleWidth(`…/${parts.at(-1)}/${tail}`) <= CLAIM_CAP) tail = `${parts.pop()}/${tail}`;
+	return truncateToWidth(`…/${tail}`, CLAIM_CAP, "…");
+}
+
 /** Pad `text` (which may carry colour) to `width` visible columns. */
 function pad(text: string, width: number): string {
 	return text + " ".repeat(Math.max(0, width - visibleWidth(text)));
 }
 
+/** A row of the widget under another: its branch, or none for an agent of its own. */
+type Branch = "" | "├ " | "└ ";
+
 /**
- * The widget: a rule, then one row per agent (this one first, each subagent under its parent)
- * with its state, task, and on the right its claims or the checkout it works in, then the asks
- * waiting on this agent. Every row fits `width`. `places` saves walking the tree on every redraw.
+ * The widget: a rule, then one row per agent (this one first) with its state, task, and on the
+ * right whom it waits for, its claims or the checkout it works in, each subagent on a branch of its
+ * parent, then the asks waiting on this agent. Every row fits `width`. `places` saves walking the tree on every redraw.
  */
 export function widgetLines(snap: TeamSnapshot, paint: Paint, width: number, places?: PlaceCache): string[] {
 	const { self, now } = snap;
 	const team = snap.peers.filter((p) => p.id !== self.id && sameRepo(p, self));
 	const rows = familyOrder([self, ...team]);
-	const ids = new Set(rows.map((p) => p.id));
-	const depthOf = (p: Presence): number => (p.parent && ids.has(p.parent) ? 1 : 0);
+	const ids = new Map(rows.map((p) => [p.id, p]));
+	const isChild = (p: Presence): boolean => Boolean(p.parent && ids.has(p.parent));
 	const shown = rows.slice(0, WIDGET_AGENTS);
-	const nameWidth = Math.min(NAME_CAP, Math.max(...shown.map((p) => p.callsign.length + depthOf(p) * 2)));
+	const asks = snap.asks.slice(0, WIDGET_ASKS);
+	const moreAsks = snap.asks.length - asks.length;
+	const branchOf = (p: Presence, i: number): Branch => {
+		if (!isChild(p)) return "";
+		const next = shown[i + 1];
+		return next && isChild(next) ? "├ " : "└ ";
+	};
+	const nameWidth = Math.min(NAME_CAP, Math.max(...shown.map((p, i) => p.callsign.length + branchOf(p, i).length)));
 	const wide = width >= NARROW;
 	const words = new Map(shown.map((p) => [p.id, stateWord(p, stateOf(p, self, now), now)]));
 	const stateWidth = Math.max(4, ...[...words.values()].map((w) => visibleWidth(w)));
 	const lines: string[] = [];
 
-	const title = ` ${paint.fg("accent", "📡")} ${paint.bold(plainText(paint, "telecom"))} `;
-	const counts = team.length === 0 ? "no one else here yet" : `${plural(team.length, "other agent")}`;
+	const busy = team.filter((p) => stateOf(p, self, now) === "busy").length;
+	const title = ` ${paint.bold(plainText(paint, "telecom"))} `;
+	const counts = team.length === 0 ? "no one else here yet" : `${plural(team.length, "other agent")}${busy > 0 ? ` · ${busy} busy` : ""}`;
 	const right = ` ${paint.fg("dim", counts)} `;
 	const rule = Math.max(0, width - visibleWidth(title) - visibleWidth(right) - 2);
 	lines.push(truncateToWidth(`${paint.fg("borderMuted", "──")}${title}${paint.fg("borderMuted", "─".repeat(rule))}${right}`, width));
 
-	for (const p of shown) {
+	for (const [i, p] of shown.entries()) {
 		const kind = stateOf(p, self, now);
 		const mark = stateMark(paint, kind, words.get(p.id) ?? kind);
-		const depth = depthOf(p);
-		const name = pad(`${depth ? paint.fg("dim", "└ ") : ""}${callsignText(paint, truncateToWidth(p.callsign, nameWidth - depth * 2, "…"))}`, nameWidth);
+		const branch = branchOf(p, i);
+		const name = pad(`${mark.dot} ${paint.fg("dim", branch)}${(branch ? quietCallsign : callsignText)(paint, truncateToWidth(p.callsign, nameWidth - branch.length, "…"))}`, nameWidth + 2);
+		const word = branch ? paint.fg("dim", words.get(p.id) ?? kind) : mark.word;
 		const extras: string[] = [];
 		if (p.id === self.id) extras.push(paint.fg("accent", "you"));
 		// Renamed on its way back (its word was in use): the human knew this session by the old one.
 		if (p.formerly) extras.push(`${paint.fg("muted", "was")} ${callsignText(paint, p.formerly)}`);
+		const waits = (p.blockedOn ?? []).flatMap((id) => ids.get(id)?.callsign ?? []);
+		if (waits.length > 0) extras.push(`${paint.fg("warning", "waits on")} ${waits.map((w) => callsignText(paint, w)).join(paint.fg("dim", ", "))}`);
+		// Who it is and what holds it up stay on a narrow row; the rest gives way to the task.
+		const kept = extras.length;
 		const claims = liveClaims(p, now);
-		if (claims.length > 0) extras.push(paint.fg("muted", `claims ${claims[0]?.pattern}${claims.length > 1 ? ` +${claims.length - 1}` : ""}`));
+		if (claims.length > 0) extras.push(paint.fg("muted", `holds ${shortPath(claims[0]?.pattern ?? "")}${claims.length > 1 ? ` +${claims.length - 1}` : ""}`));
 		// Another checkout, where the agent works as the board says it (not where it started): named
 		// by its directory, which is how worktrees are usually told apart.
 		const working = workingCheckout(p, places);
 		if (working !== self.projectRoot) extras.push(paint.fg("muted", `in ${basename(working)}`));
-		const tail = wide && extras.length > 0 ? extras.join(paint.fg("dim", " · ")) : "";
-		const head = ` ${mark.dot} ${name}  ${pad(mark.word, stateWidth)}  `;
+		const fixed = 1 + nameWidth + 2 + 2 + stateWidth + 2;
+		// The task comes first: what is on the right goes, last one first, until the task has its room.
+		const sep = paint.fg("dim", " · ");
+		while (extras.length > kept && p.task && width - fixed - 2 - visibleWidth(extras.join(sep)) < Math.min(TASK_MIN, visibleWidth(p.task))) extras.pop();
+		const tail = wide ? extras.join(sep) : "";
+		const head = ` ${name}  ${pad(word, stateWidth)}  `;
 		const room = width - visibleWidth(head) - (tail ? visibleWidth(tail) + 2 : 0);
 		const task = p.task
-			? plainText(paint, truncateToWidth(p.task, Math.max(0, room), "…"))
+			? paint.fg(branch ? "dim" : "text", truncateToWidth(p.task, Math.max(0, room), "…"))
 			: paint.fg("dim", truncateToWidth("no task yet", Math.max(0, room), "…"));
 		const line = tail ? `${head}${pad(task, Math.max(0, room))}  ${tail}` : `${head}${task}`;
 		lines.push(truncateToWidth(line, width, "…"));
@@ -195,14 +233,13 @@ export function widgetLines(snap: TeamSnapshot, paint: Paint, width: number, pla
 	if (rows.length > shown.length) {
 		lines.push(paint.fg("dim", truncateToWidth(`   … ${rows.length - shown.length} more · /telecom shows everyone`, width, "…")));
 	}
-	for (const ask of snap.asks.slice(0, WIDGET_ASKS)) {
+	// Last, next to the editor: the one thing here that waits for this agent.
+	for (const ask of asks) {
 		const head = ` ${paint.fg("warning", "?")} ${callsignText(paint, ask.fromCallsign)} ${paint.fg("warning", "asks")}  `;
 		const room = Math.max(0, width - visibleWidth(head));
 		lines.push(`${head}${plainText(paint, truncateToWidth(ask.text.replace(/\s+/g, " "), room, "…"))}`);
 	}
-	if (snap.asks.length > WIDGET_ASKS) {
-		lines.push(paint.fg("dim", truncateToWidth(`   … ${snap.asks.length - WIDGET_ASKS} more asks waiting`, width, "…")));
-	}
+	if (moreAsks > 0) lines.push(paint.fg("dim", truncateToWidth(`   … ${moreAsks} more asks waiting`, width, "…")));
 	return lines;
 }
 
@@ -327,9 +364,9 @@ export class BoardPanel implements Component {
 		const callsigns = boardCallsigns(this.text);
 		const tab = (scope: BoardScope, label: string) =>
 			scope === this.scope ? theme.bg("selectedBg", theme.bold(theme.fg("accent", ` ${label} `))) : theme.fg("muted", ` ${label} `);
-		const title = ` ${theme.fg("accent", "📡")} ${theme.bold(plainText(theme, "Telecom"))}   ${tab("project", "this repository")} ${tab("machine", "this machine")}`;
-		const indented = (text: string) => new HangingText(text).render(Math.max(1, width - 2)).map((line) => ` ${line}`);
-		const subtitle = indented(paintCallsigns(theme, first.replace(/^📡 /, ""), callsigns, (t) => theme.fg("muted", t)));
+		const title = ` ${theme.bold(plainText(theme, "Telecom"))}   ${tab("project", "this repository")} ${tab("machine", "this machine")}`;
+		const indented = (text: string | readonly Line[]) => new HangingText(text).render(Math.max(1, width - 2)).map((line) => ` ${line}`);
+		const subtitle = indented(paintCallsigns(theme, tilde(unmarked(first)), callsigns, (t) => theme.fg("muted", t)));
 		const body = indented(styleBoard(theme, rest.join("\n").replace(/^\n+/, ""), callsigns, { spacious: true }));
 		const room = Math.max(4, this.opts.tui.terminal.rows - PANEL_CHROME_ROWS);
 		const scrolls = body.length > room;
@@ -392,7 +429,7 @@ export class CommandList implements Component {
 
 	render(width: number): string[] {
 		const { theme } = this.opts;
-		const title = ` ${theme.fg("accent", "📡")} ${theme.bold(plainText(theme, "Telecom commands"))}`;
+		const title = ` ${theme.bold(plainText(theme, "Telecom commands"))}`;
 		const status = `${this.opts.status} `;
 		const gap = width - visibleWidth(title) - visibleWidth(status);
 		return [

@@ -654,11 +654,16 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 	 * message, which wakes this agent; if none comes within the timeout, it is told, passively.
 	 */
 	function askAction(call: ActionCall): ToolResult {
-		if (call.params.cc?.trim()) {
-			return fail(`\`cc\` goes with send: an ask's answer comes back to you alone. Nothing was sent. Ask without it, and tell the others what you learn: telecom({ action: "send", to: "…", cc: "${call.params.cc.trim()}", message: "…" }).`);
-		}
 		const target = askTarget(call);
 		if (!target.ok) return fail(target.reason);
+		// Agents wrote `ask` with `cc` in every long session (a question to the lead, its reviewer
+		// copied), and each was refused and written out again. A copy is what it is for a `send`:
+		// information, never a wake-up. The answer still comes back to the asker alone.
+		const copies = ccTargets(call, [target]);
+		if (typeof copies === "string") return fail(copies);
+		if (copies.length >= GROUP_CAP) {
+			return fail(`\`to\` and \`cc\` name ${copies.length + 1} agents, and one message goes to at most ${GROUP_CAP}. Nothing was sent. Copy fewer, or ask without \`cc\`.`);
+		}
 		const { me, net, params, message } = call;
 		const peer = target.peer;
 		const peers = rt.readPeers();
@@ -691,19 +696,45 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 				? `\nOpen for ${seconds}s${capped}.`
 				: "";
 		const hint = stateHint(peer, me, rt.peers);
-		return ok<AskDetails>(`asked ${targetName(target)} (${hint}) — handle ${env.id}${how}`, {
+		const { copied, missed } = copyAsk(call, peer.callsign, copies);
+		const told = copied.map((c) => `; cc ${c.to} (${c.hint})`).join("");
+		const lost = missed.length > 0 ? `\nThe ask was sent, but not its copy to ${missed.map((m) => `${m.to}: ${m.reason}`).join("; ")}` : "";
+		return ok<AskDetails>(`asked ${targetName(target)} (${hint}) — handle ${env.id}${told}${how}${lost}`, {
 			to: peer.callsign,
 			askId: env.id,
 			...(target.via ? { via: target.via } : {}),
 			hint,
+			...(copied.length > 0 ? { copied } : {}),
+			...(missed.length > 0 ? { failed: missed.map((m) => m.to) } : {}),
 		});
+	}
+
+	/**
+	 * An ask's copies (`cc`), each an ordinary `cc` message, which every telecom version on the wire
+	 * reads. It says who answers: a question with nothing else said invites everyone who reads it.
+	 */
+	function copyAsk(call: ActionCall, asked: string, copies: ReadonlyArray<Target & { ok: true }>): { copied: Reached[]; missed: Array<{ to: string; reason: string }> } {
+		const copied: Reached[] = [];
+		const missed: Array<{ to: string; reason: string }> = [];
+		const text = `${call.message}\n\n(An ask to ${asked}, who answers ${call.me.callsign}.)`;
+		const cc = copies.map((c) => c.peer.callsign);
+		for (const { peer } of copies) {
+			const sent = call.net.deliver(rt.envelope(peer.id, "message", text, { group: [asked, ...cc], cc, fyi: true }));
+			if (!sent.ok) {
+				missed.push({ to: peer.callsign, reason: sent.reason });
+				continue;
+			}
+			rt.noteContact(peer.id);
+			copied.push({ to: peer.callsign, hint: stateHint(peer, call.me, rt.peers, { fyi: true }), cc: true });
+		}
+		return { copied, missed };
 	}
 
 	function replyAction(call: ActionCall): ToolResult {
 		const { me, net, params, message } = call;
 		if (!message) return fail('"reply" needs a `message`');
 		if (params.cc?.trim()) {
-			return fail(`\`cc\` goes with send: a reply goes to whom asked. Nothing was sent. Reply without it, then tell the others: telecom({ action: "send", to: "${params.cc.trim()}", message: "…" }), or use send with to and cc instead of reply.`);
+			return fail(`\`cc\` goes with send and ask: a reply goes to whom asked. Nothing was sent. Reply without it, then tell the others: telecom({ action: "send", to: "${params.cc.trim()}", message: "…" }), or use send with to and cc instead of reply.`);
 		}
 		const outstanding = rt.ledger.inbound();
 		let askId = params.askId?.trim() ?? "";

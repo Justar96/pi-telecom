@@ -12,12 +12,16 @@
  *   callsign on the board, in the widget and in the footer. A subagent takes its parent's colour.
  * - Instructions written for the model (`telecom({ … })` calls, "(Reply only if …)") are dimmed,
  *   so the human reads the message itself first.
- * - Long bodies fold until the message is expanded, the team brief folds to one line, wrapped
- *   lines hang under their bullet, and a change notice's excerpt is coloured like pi's own diffs.
+ * - What belongs to something hangs from it on a branch (`tree`): a call's results under the call,
+ *   an agent's task and claims under the agent, a changed file's lines under the file. Wrapped
+ *   text stays inside its branch, so the rails never break.
+ * - Long bodies fold to a few screen rows until the message is expanded, the team brief folds to
+ *   one, and a change notice's excerpt is coloured like pi's own diffs.
  * - What an agent wrote to another (a message, an ask, an answer, a broadcast) is Markdown, as
  *   models write it, and is shown the way pi shows an assistant's: `**bold**` bold, `code` in the
  *   code colour, bullets, headings, quotes and code blocks (`proseStyler`).
  */
+import { homedir } from "node:os";
 import type { ExtensionAPI, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { type Component, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { NATO } from "./callsign.ts";
@@ -50,14 +54,16 @@ export type Paint = Pick<Theme, "fg" | "bold">;
 /** Plain text: for RPC and print modes, whose clients get no terminal colours. */
 export const PLAIN: Paint = { fg: (_color, text) => text, bold: (text) => text };
 
-/** A message body folds after this many lines until expanded. */
-const FOLD_LINES = 8;
+/** A message folds to this many screen rows, its header among them, until expanded. */
+const FOLD_ROWS = 9;
 /** A change notice's excerpt line: deep indent, then the diff sign. */
 const DIFF_LINE = /^(\s{4,})([-+])/;
 /** Horizontal padding inside a panel when the host gives none (pi's own default). */
 const DEFAULT_PAD = 1;
 /** The left edge of every telecom panel. */
 const EDGE = "▎";
+/** A board's detail labels share one column of this width, so every agent's values line up. */
+const LABEL_WIDTH = 8;
 
 /**
  * Colours a callsign can take: distinct from one another and from the state colours (success,
@@ -83,7 +89,22 @@ export function agentColor(callsign: string): ThemeColor {
 
 /** A callsign as every telecom surface shows it: bold, in its colour. */
 export function callsignText(paint: Paint, callsign: string): string {
-	return paint.bold(paint.fg(agentColor(callsign), callsign));
+	return paint.bold(quietCallsign(paint, callsign));
+}
+
+/** The same without the weight: in what hangs under a header, where only the header is bold. */
+export function quietCallsign(paint: Paint, callsign: string): string {
+	return paint.fg(agentColor(callsign), callsign);
+}
+
+/** Text under a header: quieter than it, a subagent's (`dim`) quieter still, callsigns in their colours. */
+export function childText(paint: Paint, text: string, callsigns: Iterable<string>, color: ThemeColor = "muted"): string {
+	return paintCallsigns(paint, text, callsigns, (t) => paint.fg(color, t), quietCallsign);
+}
+
+/** Text of a header: bold, piece by piece, since colours do not nest. */
+export function headText(paint: Paint, text: string, callsigns: Iterable<string> = [], color: ThemeColor = "text"): string {
+	return paintCallsigns(paint, text, callsigns, (t) => paint.bold(paint.fg(color, t)));
 }
 
 /**
@@ -105,11 +126,12 @@ export function paintCallsigns(
 	text: string,
 	callsigns: Iterable<string>,
 	base: (text: string) => string = (t) => plainText(paint, t),
+	name: (paint: Paint, callsign: string) => string = callsignText,
 ): string {
 	const names = [...new Set(callsigns)].filter((c) => c.length >= 3).sort((a, b) => b.length - a.length);
 	if (names.length === 0) return text ? base(text) : "";
 	const pattern = new RegExp(`(?<![\\w-])(${names.map(escapeRegExp).join("|")})(?![\\w-])`, "g");
-	return restyle(text, pattern, (name) => callsignText(paint, name), base);
+	return restyle(text, pattern, (callsign) => name(paint, callsign), base);
 }
 
 /** `telecom({ … })` calls inside a sentence: model instructions, dimmed so the sentence reads first. */
@@ -217,45 +239,128 @@ function restyle(text: string, pattern: RegExp, onMatch: (match: string) => stri
 }
 
 /**
- * Text that wraps each line on its own and indents the continuation: under the text after a
- * leading bullet ("• ", "- ", "● "), otherwise under the line's own indent. pi-tui's `Text` would
- * restart wrapped lines at column 0, which breaks indented lists in narrow terminals.
+ * A line with something before its text that wrapped rows must not run under: `first` opens the
+ * first row (a branch, a label), `rest` every row after it (a rail, blanks). Both are one width.
+ */
+export interface LedLine {
+	first: string;
+	rest: string;
+	text: string;
+}
+
+/** A line of a panel: plain, or led. */
+export type Line = string | LedLine;
+
+/** `line` behind `first` (and `rest` once it wraps), in front of any lead it has already. */
+function lead(first: string, rest: string, line: Line): LedLine {
+	return typeof line === "string" ? { first, rest, text: line } : { first: first + line.first, rest: rest + line.rest, text: line.text };
+}
+
+/**
+ * Branches under the line above them, each a block of lines: its own first, then what lies under it
+ * (which may be a tree again). The rails are quiet: they show what belongs to what, and no more.
+ */
+export function tree(paint: Paint, branches: ReadonlyArray<readonly Line[]>): LedLine[] {
+	return branches.flatMap((lines, i) => {
+		const last = i === branches.length - 1;
+		const rail = last ? "   " : paint.fg("dim", "│  ");
+		return lines.map((line, j) => lead(j === 0 ? paint.fg("dim", last ? "└─ " : "├─ ") : rail, rail, line));
+	});
+}
+
+/**
+ * A line of telecom's without the mark it starts with. The marks are for the model, whose transcript
+ * has no panels; on screen the panel says whose the text is, and an emoji's width differs by terminal.
+ */
+export function unmarked(text: string): string {
+	return text.replace(/^(?:📡|⚠) /u, "");
+}
+
+/** The home folder at the start of a path, where it ends at a separator. */
+const HOME = homedir();
+const HOME_PREFIX = HOME.length > 3 ? new RegExp(`(?<![\\w/\\\\.-])${escapeRegExp(HOME)}(?=[/\\\\])`, "g") : null;
+
+/** `text` with the home folder as `~`: a path's first half is the same on every line. Display only. */
+export function tilde(text: string): string {
+	return HOME_PREFIX ? text.replace(HOME_PREFIX, "~") : text;
+}
+
+/**
+ * Text that wraps each line on its own and indents the continuation: behind the line's own lead
+ * (`LedLine`), and under the text after a leading bullet ("• ", "- ", "● "), otherwise under the
+ * line's own indent. pi-tui's `Text` would restart wrapped lines at column 0, which breaks trees
+ * and indented lists in narrow terminals.
  */
 export class HangingText implements Component {
-	private readonly text: string;
+	private readonly lines: readonly Line[];
 	/** Source lines kept to one row, cut with "…" instead of wrapped: previews. */
 	private readonly clipped: ReadonlySet<number>;
 	private cache: { width: number; lines: string[] } | undefined;
 
-	constructor(text: string, clipped: ReadonlySet<number> = new Set()) {
-		this.text = text;
+	constructor(text: string | readonly Line[], clipped: ReadonlySet<number> = new Set()) {
+		this.lines = (typeof text === "string" ? [text] : text).flatMap((line): Line[] =>
+			typeof line === "string" ? line.split("\n") : line.text.split("\n").map((t, i) => ({ ...line, first: i === 0 ? line.first : line.rest, text: t })),
+		);
 		this.clipped = clipped;
 	}
 
 	render(width: number): string[] {
 		if (this.cache?.width === width) return this.cache.lines;
 		const lines: string[] = [];
-		for (const [index, line] of this.text.replace(/\t/g, "   ").split("\n").entries()) {
-			if (this.clipped.has(index)) {
-				lines.push(oneRow(line, width));
-				continue;
-			}
-			const plain = line.replace(/\x1b\[[0-9;]*m/g, "");
-			const hang = Math.min(/^\s*(?:[•\-*●○◌✓✗⚠?│] |\d{1,3}[.)] )?/.exec(plain)?.[0].length ?? 0, Math.floor(width / 2));
-			const [first = "", ...rest] = wrapTextWithAnsi(line, Math.max(1, width));
-			lines.push(first);
-			if (rest.length === 0) continue;
-			// Re-wrap the remainder at the narrower width so nothing overflows once indented.
-			const remainder = rest.map((part) => part.trimStart()).join(" ");
-			for (const part of wrapTextWithAnsi(remainder, Math.max(1, width - hang))) lines.push(" ".repeat(hang) + part);
+		for (const [index, line] of this.lines.entries()) {
+			const { first, rest, text } = typeof line === "string" ? { first: "", rest: "", text: line } : line;
+			// A lead never takes more than half the row: past that, the text it leads is unreadable.
+			const led = visibleWidth(first) <= width / 2;
+			const room = Math.max(1, led ? width - visibleWidth(first) : width);
+			const flat = text.replace(/\t/g, "   ");
+			const rows = this.clipped.has(index) ? [oneRow(flat, room)] : wrapHanging(flat, room);
+			for (const [i, row] of rows.entries()) lines.push(led ? (i === 0 ? first : rest) + row : row);
 		}
-		const bounded = lines.map((line) => (visibleWidth(line) > width ? wrapTextWithAnsi(line, width)[0] ?? "" : line));
+		const bounded = lines.map((line) => (visibleWidth(line) > width ? (wrapTextWithAnsi(line, width)[0] ?? "") : line));
 		this.cache = { width, lines: bounded };
 		return bounded;
 	}
 
 	invalidate(): void {
 		this.cache = undefined;
+	}
+}
+
+/** `line` wrapped at `width`, its continuation under its bullet's text or its own indent. */
+function wrapHanging(line: string, width: number): string[] {
+	const plain = line.replace(/\x1b\[[0-9;]*m/g, "");
+	const hang = Math.min(/^\s*(?:[•\-*●○◌✓✗!?│] |\d{1,3}[.)] )?/.exec(plain)?.[0].length ?? 0, Math.floor(width / 2));
+	const [first = "", ...rest] = wrapTextWithAnsi(line, width);
+	if (rest.length === 0) return [first];
+	// Re-wrap the remainder at the narrower width so nothing overflows once indented.
+	const remainder = rest.map((part) => part.trimStart()).join(" ");
+	return [first, ...wrapTextWithAnsi(remainder, Math.max(1, width - hang)).map((part) => " ".repeat(hang) + part)];
+}
+
+/**
+ * At most `rows` screen rows of `child`, then how many more there are. Counted once wrapped: agents
+ * write paragraphs, and one of them is a single line that fills a screen.
+ */
+export class Folded implements Component {
+	private readonly child: Component;
+	private readonly rows: number;
+	private readonly more: (count: number) => string;
+
+	constructor(child: Component, rows: number, more: (count: number) => string) {
+		this.child = child;
+		this.rows = rows;
+		this.more = more;
+	}
+
+	render(width: number): string[] {
+		const lines = this.child.render(width);
+		// A fold that hides one row saves none: its own row takes the place.
+		if (lines.length <= this.rows + 1) return lines;
+		return [...lines.slice(0, this.rows), oneRow(this.more(lines.length - this.rows), width)];
+	}
+
+	invalidate(): void {
+		this.child.invalidate?.();
 	}
 }
 
@@ -313,26 +418,33 @@ export class Panel implements Component {
 export function oneRow(line: string, width: number): string {
 	if (visibleWidth(line) <= width) return line;
 	const head = wrapTextWithAnsi(line, Math.max(1, width - 1))[0] ?? "";
-	return `${head.replace(/\s+$/, "")}\x1b[0m…`;
+	// Only what the text set is closed: a full reset would also end the panel's background here.
+	return `${head.replace(/\s+$/, "")}\x1b[22;23;24;39m…`;
 }
 
 /**
  * The panel every telecom message and call is drawn in: a coloured edge on the message
  * background, no blank rows of its own (the transcript spaces blocks already). `clipped`: body
- * lines (by index) kept to one row.
+ * lines (by index) kept to one row. `foldRows`: cut to that many screen rows.
  */
 export function telecomPanel(
 	theme: Theme,
-	body: string,
+	body: string | readonly Line[],
 	edgeColor: ThemeColor,
 	padX: number | undefined,
-	clipped: ReadonlySet<number> = new Set(),
+	opts: { clipped?: ReadonlySet<number>; foldRows?: number } = {},
 ): Panel {
-	return new Panel(new HangingText(body, clipped), {
+	return new Panel(foldedText(theme, body, opts), {
 		edge: theme.fg(edgeColor, EDGE),
 		bg: (line) => theme.bg("customMessageBg", line),
 		padX: padX ?? DEFAULT_PAD,
 	});
+}
+
+/** A panel's text without the panel: what omp, which draws its own card, puts in it. */
+export function foldedText(paint: Paint, body: string | readonly Line[], opts: { clipped?: ReadonlySet<number>; foldRows?: number } = {}): Component {
+	const text = new HangingText(body, opts.clipped);
+	return opts.foldRows === undefined ? text : new Folded(text, opts.foldRows, (count) => moreLines(paint, count));
 }
 
 /** "… 14 more lines · expand to read", the same wherever telecom folds something. */
@@ -345,7 +457,24 @@ export function moreLines(paint: Paint, count: number): string {
 /** A board line's agent: `• bravo "name" (role) [state, …] rest`. */
 const PEER_LINE = /^(\s*)• (?:(joined|now working near you|carries on after \S+ left): )?([a-z0-9][a-z0-9_-]*)((?: "[^"]*")?(?: \([^)]*\))?) \[([^\]]+)\](.*)$/;
 /** A detail line under an agent: `    task: …`. */
-const DETAIL_LINE = /^(\s+)(task|claims|recently changed|subagents|subagent claims): (.*)$/;
+const DETAIL_LINE = /^\s+(task|waiting for|waited on by|queued for|claims|recently changed|subagents|subagent claims): (.*)$/;
+/** What each detail is called in the tree's label column. */
+const DETAIL_LABEL: Readonly<Record<string, string>> = {
+	"waiting for": "waits on",
+	"waited on by": "blocks",
+	"queued for": "queued",
+	"recently changed": "changed",
+	subagents: "agents",
+	"subagent claims": "theirs",
+};
+/** After an agent's state: ` on main  in worktree /x — you  id 1a2b3c4d`. */
+const PEER_REST = /^(?: on (\S+))?(?: {2}in (.+?))?( — you)?(?: {2}id (\S+))?$/;
+/** A lock on the board: `  @cargo — bravo; queue: delta`. */
+const LOCK_LINE = /^\s+(@\S+) — (.*)$/;
+/** An update's line: `• bravo is now on: the parser`. */
+const NEWS_LINE = /^• ([a-z0-9][a-z0-9_-]*) (is now on: |claimed |released |queued for |is waiting for |)(.*)$/;
+/** What an update's line is called in the tree. */
+const NEWS_LABEL: Readonly<Record<string, string>> = { "is now on: ": "task", "claimed ": "claimed", "released ": "released", "queued for ": "queued", "is waiting for ": "waits on" };
 /** An unanswered ask on the board: `  ask-… from bravo: text`. */
 const ASK_LINE = /^(\s+)(ask-\S+) from (\S+): (.*)$/;
 
@@ -372,63 +501,205 @@ export function stateMark(paint: Paint, kind: StateKind, word: string): { dot: s
 	return { dot: paint.fg(look.color, look.dot), word: paint.fg(look.color, word) };
 }
 
-/** An unanswered ask (an `ASK_LINE` match): `? bravo ask-…  the question`. */
+/** An unanswered ask (an `ASK_LINE` match): `? bravo  the question  ask-…`. */
 function styleAsk(paint: Paint, ask: RegExpExecArray): string {
-	const [, indent = "", id = "", from = "", question = ""] = ask;
-	return `${indent}${paint.fg("warning", "?")} ${callsignText(paint, from)} ${paint.fg("dim", id)}  ${plainText(paint, question)}`;
+	const [, , id = "", from = "", question = ""] = ask;
+	return `${paint.fg("warning", "?")} ${quietCallsign(paint, from)}  ${paint.fg("muted", question)}  ${paint.fg("dim", id)}`;
 }
 
-function styleBoardLine(paint: Paint, line: string, callsigns: readonly string[], title: boolean): string {
-	const text = (t: string) => paintCallsigns(paint, t, callsigns);
-	const muted = (t: string) => paintCallsigns(paint, t, callsigns, (s) => paint.fg("muted", s));
-	const peer = PEER_LINE.exec(line);
-	if (peer) {
-		const [, indent = "", event, callsign = "", label = "", state = "", rest = ""] = peer;
-		const mark = stateMark(paint, stateKind(state), state);
-		const id = /^(.*?)(\s+id \S+)$/.exec(rest);
-		let where = id ? (id[1] ?? "") : rest;
-		const you = where.endsWith(" — you");
-		if (you) where = where.slice(0, -" — you".length);
-		const tail = `${muted(where)}${you ? paint.fg("accent", " · you") : ""}${id ? paint.fg("dim", id[2] ?? "") : ""}`;
-		return `${indent}${mark.dot} ${event ? paint.fg("muted", `${event}: `) : ""}${callsignText(paint, callsign)}${paint.fg("muted", label)} ${mark.word}${tail}`;
-	}
-	const detail = DETAIL_LINE.exec(line);
-	if (detail) {
-		const [, indent = "", label = "", value = ""] = detail;
-		const shown = label === "recently changed" ? muted(value) : text(value);
-		return `${indent}${paint.fg("dim", `${label}:`)} ${shown}`;
-	}
-	const ask = ASK_LINE.exec(line);
-	if (ask) return styleAsk(paint, ask);
-	if (/^Unanswered asks/.test(line)) {
-		const cut = line.indexOf(" (");
-		return cut < 0 ? paint.bold(paint.fg("warning", line)) : `${paint.bold(paint.fg("warning", line.slice(0, cut)))}${paint.fg("muted", line.slice(cut))}`;
-	}
-	if (/^(?:\(|… and )/.test(line)) return paint.fg("dim", line);
-	if (/^• /.test(line)) return `${paint.fg("muted", "•")} ${text(line.slice(2))}`;
-	if (title) return paint.bold(text(line.replace(/^📡 /, "")));
-	return dimCalls(paint, line, text);
+/** `label   value`: the label in its column, and a wrapped value under the value. */
+function labelled(paint: Paint, label: string, value: string, width = LABEL_WIDTH, color: ThemeColor = "dim"): LedLine {
+	return { first: `${paint.fg(color, label.padEnd(width))}  `, rest: " ".repeat(Math.max(width, label.length) + 2), text: value };
+}
+
+/** An agent on the board: its line, what is known of it, and its subagents. */
+interface AgentNode {
+	callsign: string;
+	head: string;
+	/** This agent, or a subagent of its own. */
+	you: boolean;
+	yours: boolean;
+	/** Listed under its parent: drawn quieter than it. */
+	child: boolean;
+	details: LedLine[];
+	children: AgentNode[];
+}
+
+/** An agent's line (a `PEER_LINE` match): `● bravo  busy · main · worktree ~/x  1a2b3c4d`. */
+function agentHead(paint: Paint, peer: RegExpExecArray, callsigns: readonly string[], under: boolean): Omit<AgentNode, "callsign" | "details" | "children"> {
+	const [, , event, callsign = "", label = "", state = "", rest = ""] = peer;
+	const yours = label.includes("(your subagent)");
+	const child = under || yours;
+	const mark = stateMark(paint, stateKind(state), state);
+	const known = PEER_REST.exec(rest);
+	const [, branch, where, self, id] = known ?? [];
+	const place = known ? [branch, where].filter((t): t is string => Boolean(t)).map((t) => ` · ${t}`).join("") : rest;
+	// Under its parent, "(subagent of bravo)" says nothing more.
+	const role = label.replace(/ \((?:your subagent|subagent of [^)]+)\)/, "");
+	const name = `${event ? paint.fg("muted", `${event}: `) : ""}${child ? quietCallsign(paint, callsign) : callsignText(paint, callsign)}${role ? paint.fg("muted", role) : ""}`;
+	const word = child ? paint.fg("dim", state) : paint.bold(mark.word);
+	return {
+		head: `${mark.dot} ${name}${self ? paint.bold(paint.fg("accent", " (you)")) : ""}  ${word}${childText(paint, place, callsigns, child ? "dim" : "muted")}${id ? paint.fg("dim", `  id ${id}`) : ""}`,
+		you: Boolean(self),
+		yours,
+		child,
+	};
+}
+
+/** A detail of an agent, quieter than its line; what holds it or others up has its label in the warning colour. */
+function detailLine(paint: Paint, label: string, value: string, callsigns: readonly string[], child: boolean): LedLine {
+	const held = label === "waiting for" || label === "waited on by" || label === "queued for";
+	const age = /^(.*?)( \((?:[^()]* ago|just now)\))$/.exec(value);
+	const color = child ? "dim" : "muted";
+	const shown = age && label === "task" ? `${childText(paint, age[1] ?? "", callsigns, color)}${paint.fg("dim", age[2] ?? "")}` : childText(paint, value, callsigns, label === "recently changed" ? "dim" : color);
+	return labelled(paint, DETAIL_LABEL[label] ?? label, shown, LABEL_WIDTH, held ? "warning" : "dim");
+}
+
+/** An agent's line with what hangs from it: its details, then its subagents. */
+function agentLines(paint: Paint, node: AgentNode): Line[] {
+	// What is known of an agent runs down its rail; only agents branch off it, so a subagent never
+	// reads as one more field.
+	const rail = paint.fg("dim", "│ ");
+	const below = node.details.length + node.children.length > 0;
+	return [
+		{ first: "", rest: below ? rail : "  ", text: node.head },
+		...node.details.map((d) => lead(rail, rail, d)),
+		...tree(paint, node.children.map((c) => agentLines(paint, c))),
+	];
 }
 
 /**
- * The board (or a brief's body) with colour: a state dot per agent, callsigns in their colours,
- * detail labels quiet, unanswered asks in the warning colour. A board's first line is its title;
- * `spacious` puts a blank row between agents.
+ * The board (or a brief's body) as a tree: each agent with a state dot, its task, waits and claims
+ * on branches under it, and its subagents after those; then locks and unanswered asks under their
+ * headings. This agent comes first, as in the widget. An update's lines are grouped by agent. The
+ * text is the model's, parsed for display: a line of no known form is shown as it is, in place.
+ * A board's first line is its title; `spacious` puts a blank row between agents.
  */
 export function styleBoard(
 	paint: Paint,
-	text: string,
+	source: string,
 	callsigns: readonly string[],
 	opts: { spacious?: boolean; title?: boolean } = {},
-): string {
-	const out: string[] = [];
-	text.split("\n").forEach((line, index) => {
-		// A blank row between agents, but a subagent stays with the parent listed just above it.
-		const entry = /^• /.test(line) && !/^• \S+(?: "[^"]*")? \((?:your )?subagent\b/.test(line);
-		if (opts.spacious && index > 1 && entry && out.at(-1) !== "") out.push("");
-		out.push(styleBoardLine(paint, line, callsigns, opts.title === true && index === 0));
-	});
-	return out.join("\n");
+): Line[] {
+	const text = (t: string) => paintCallsigns(paint, t, callsigns);
+	const quiet = (t: string) => childText(paint, t, callsigns);
+	const lines = tilde(source).split("\n");
+	const top: Line[] = opts.title ? [headText(paint, unmarked(lines.shift() ?? ""), callsigns)] : [];
+	const agents: AgentNode[] = [];
+	const news = new Map<string, Array<{ label: string; value: string }>>();
+	/** What follows the agents: a heading with its branches, or one line of text. */
+	const after: Array<{ head: string; branches: Line[][] }> = [];
+	let current: AgentNode | null = null;
+	/** "Locks:" or "Unanswered asks" was the last heading: the next indented lines are its branches. */
+	let listing = false;
+	for (const line of lines) {
+		if (!line.trim()) {
+			current = null;
+			continue;
+		}
+		const peer = PEER_LINE.exec(line);
+		if (peer) {
+			const callsign = peer[3] ?? "";
+			const parent = /\(subagent of ([^)]+)\)/.exec(peer[4] ?? "")?.[1];
+			const above = parent ? findAgent(agents, parent) : undefined;
+			const node: AgentNode = { callsign, ...agentHead(paint, peer, callsigns, above !== undefined), details: [], children: [] };
+			(above ? above.children : agents).push(node);
+			current = node;
+			continue;
+		}
+		const detail = DETAIL_LINE.exec(line);
+		if (current && detail) {
+			current.details.push(detailLine(paint, detail[1] ?? "", detail[2] ?? "", callsigns, current.child));
+			continue;
+		}
+		const ask = ASK_LINE.exec(line);
+		const lock = LOCK_LINE.exec(line);
+		if (listing && (ask || lock)) {
+			after.at(-1)?.branches.push([ask ? styleAsk(paint, ask) : labelled(paint, lock?.[1] ?? "", quiet((lock?.[2] ?? "").replace("; queue:", " · queue:")), LABEL_WIDTH, "text")]);
+			continue;
+		}
+		const asks = /^(Unanswered asks)(.*?):?$/.exec(line);
+		listing = line === "Locks:" || asks !== null;
+		if (listing) {
+			const head = asks ? `${paint.bold(paint.fg("warning", asks[1] ?? ""))}${paint.fg("muted", asks[2] ?? "")}` : headText(paint, "Locks");
+			after.push({ head, branches: [] });
+			continue;
+		}
+		const update = NEWS_LINE.exec(line);
+		if (update && callsigns.includes(update[1] ?? "")) {
+			const list = news.get(update[1] ?? "") ?? [];
+			news.set(update[1] ?? "", list);
+			list.push({ label: NEWS_LABEL[update[2] ?? ""] ?? "", value: update[3] ?? "" });
+			continue;
+		}
+		const head = /^(?:\(|… and )/.test(line) ? paint.fg("dim", line) : /^• /.test(line) ? `${paint.fg("muted", "•")} ${text(line.slice(2))}` : line.startsWith("⚠ ") ? `${paint.fg("warning", "!")} ${text(unmarked(line))}` : dimCalls(paint, line, text);
+		after.push({ head, branches: [] });
+	}
+	// This agent first, with the subagents the board lists as its own.
+	const self = agents.find((a) => a.you);
+	if (self) {
+		const own = agents.filter((a) => a.yours);
+		self.children.push(...own);
+		agents.splice(0, agents.length, self, ...agents.filter((a) => a !== self && !a.yours));
+	}
+	const blocks: Line[][] = [
+		...agents.map((a) => agentLines(paint, a)),
+		...(news.size > 0 ? [newsLines(paint, news, quiet)] : []),
+		...after.map(({ head, branches }) => [head, ...branches.flat().map((line) => lead("  ", "  ", line))]),
+	];
+	const out: Line[] = [...top];
+	for (const [i, block] of blocks.entries()) {
+		// A row of space sets apart what has branches; one-line entries stay together.
+		const tall = block.length > 1 || (blocks[i - 1]?.length ?? 0) > 1;
+		if (opts.spacious && i > 0 && tall) out.push("");
+		out.push(...block);
+	}
+	return out;
+}
+
+/** The agent named `callsign`, at any depth. */
+function findAgent(agents: readonly AgentNode[], callsign: string): AgentNode | undefined {
+	for (const agent of agents) {
+		const found = agent.callsign === callsign ? agent : findAgent(agent.children, callsign);
+		if (found) return found;
+	}
+	return undefined;
+}
+
+/** An update as a tree: a branch per agent, what changed about it in labelled lines. */
+function newsLines(paint: Paint, news: ReadonlyMap<string, ReadonlyArray<{ label: string; value: string }>>, text: (t: string) => string): Line[] {
+	const nameWidth = Math.max(...[...news.keys()].map((n) => n.length));
+	const labelWidth = Math.max(0, ...[...news.values()].flat().map((n) => n.label.length));
+	return tree(
+		paint,
+		[...news].map(([name, list]) =>
+			list.map(({ label, value }, i) => {
+				const line: Line = label ? labelled(paint, label, text(value), labelWidth) : text(value);
+				const gap = " ".repeat(nameWidth - name.length + 2);
+				return lead(i === 0 ? quietCallsign(paint, name) + gap : " ".repeat(nameWidth + 2), " ".repeat(nameWidth + 2), line);
+			}),
+		),
+	);
+}
+
+/** A team log entry: `2m ago bravo (you) claimed src/**`. */
+const LOG_ENTRY = /^(just now|\S+ ago) ([a-z0-9][a-z0-9_-]*)( \(you\))? (.*)$/;
+
+/** The team log: its title, then a row per entry with the times in one column. */
+export function styleLog(paint: Paint, source: string): Line[] {
+	const [first = "", ...rest] = tilde(source).split("\n");
+	const entries = rest.map((line) => LOG_ENTRY.exec(line));
+	const names = [...new Set(entries.flatMap((m) => (m?.[2] ? [m[2]] : [])))];
+	const width = Math.max(0, ...entries.map((m) => m?.[1]?.length ?? 0));
+	return [
+		headText(paint, unmarked(first), names),
+		...rest.map((line, i): Line => {
+			const m = entries[i];
+			if (!m) return dimCalls(paint, line, (t) => paintCallsigns(paint, t, names));
+			const [, when = "", who = "", you, what = ""] = m;
+			return labelled(paint, when, `${quietCallsign(paint, who)}${you ? paint.fg("accent", " (you)") : ""} ${childText(paint, what, names)}`, width);
+		}),
+	];
 }
 
 /** Every callsign a board or brief text names, from its agent lines. */
@@ -465,37 +736,50 @@ function toneColor(tone: TelecomMessageDetails["tone"]): ThemeColor {
 	return tone === "warning" ? "warning" : tone === "accent" ? "accent" : "customMessageLabel";
 }
 
-/** The header: `**📡 Ask from bravo** — they are blocked`, bold up to the closing `**`. */
+/** The header: `**📡 Ask from bravo** — they are blocked`, bold, without its marks. */
 function styleHeader(paint: Paint, first: string, color: ThemeColor, callsigns: readonly string[]): string {
 	const match = /^\*\*(.*?)\*\*(.*)$/.exec(first);
-	const strong = (match ? match[1] : first.replace(/\*\*/g, "")) ?? "";
-	const after = match?.[2] ?? "";
-	const head = paintCallsigns(paint, strong, callsigns, (t) => paint.bold(paint.fg(color, t)));
-	return after ? `${head}${paintCallsigns(paint, after, callsigns, (t) => paint.fg(color, t))}` : head;
+	const strong = unmarked((match ? match[1] : first.replace(/\*\*/g, "")) ?? "");
+	return headText(paint, strong + (match?.[2] ?? ""), callsigns, color);
 }
 
 /** Messages whose body an agent (or its human) wrote: Markdown. The rest is telecom's own text. */
 const PROSE_TYPES: ReadonlySet<string> = new Set([MESSAGE_TYPES.message, MESSAGE_TYPES.ask, MESSAGE_TYPES.reply, MESSAGE_TYPES.broadcast]);
 
-function styleBody(paint: Paint, customType: string, lines: readonly string[], callsigns: readonly string[]): string[] {
-	if (customType === MESSAGE_TYPES.brief) return styleBoard(paint, lines.join("\n"), callsigns).split("\n");
+/** Several pieces of news in one message (two waits ended, two locks handed on): each has a header of its own. */
+const INNER_HEAD = /^\*\*📡 .*\*\*/u;
+
+function styleBody(paint: Paint, customType: string, lines: readonly string[], callsigns: readonly string[]): Line[] {
+	if (customType === MESSAGE_TYPES.brief) return styleBoard(paint, lines.join("\n"), callsigns);
+	if (customType === MESSAGE_TYPES.change) return styleChanges(paint, lines, callsigns);
 	if (PROSE_TYPES.has(customType)) {
 		const prose = proseStyler(paint, callsigns);
-		return lines.map((line) => (isHint(line) ? paint.fg("dim", line) : prose(line)));
+		return lines.map((line) => (isHint(line) ? paint.fg("dim", line) : INNER_HEAD.test(line) ? styleHeader(paint, line, "customMessageLabel", callsigns) : prose(line)));
 	}
 	return lines.map((line) => {
-		const diff = DIFF_LINE.exec(line);
-		if (customType === MESSAGE_TYPES.change && diff) {
-			return diff[1] + paint.fg(diff[2] === "+" ? "toolDiffAdded" : "toolDiffRemoved", line.slice((diff[1] ?? "").length));
-		}
 		if (isHint(line)) return paint.fg("dim", line);
-		// A change notice's file line: `  • path — edited, … · why`.
-		const file = customType === MESSAGE_TYPES.change ? /^(\s*• )(.+?)( — .*)$/.exec(line) : null;
-		if (file) return `${paint.fg("muted", file[1] ?? "")}${paint.bold(plainText(paint, file[2] ?? ""))}${paint.fg("muted", file[3] ?? "")}`;
+		if (INNER_HEAD.test(line)) return styleHeader(paint, line, "customMessageLabel", callsigns);
 		const ask = ASK_LINE.exec(line);
-		if (ask) return styleAsk(paint, ask);
+		if (ask) return `  ${styleAsk(paint, ask)}`;
 		return dimCalls(paint, line, (t) => paintCallsigns(paint, t, callsigns));
 	});
+}
+
+/** A change notice's file line: `  • path — edited, … · why`. */
+const CHANGED_FILE = /^\s*• (.+?) — (.*)$/;
+
+/** A change notice: a branch per file, with the lines that changed under it. */
+function styleChanges(paint: Paint, lines: readonly string[], callsigns: readonly string[]): Line[] {
+	const files: string[][] = [];
+	const after: Line[] = [];
+	for (const line of lines) {
+		const file = CHANGED_FILE.exec(line);
+		const diff = DIFF_LINE.exec(line);
+		if (file) files.push([`${plainText(paint, tilde(file[1] ?? ""))}  ${paint.fg("dim", file[2] ?? "")}`]);
+		else if (diff && files.length > 0) files.at(-1)?.push(paint.fg(diff[2] === "+" ? "toolDiffAdded" : "toolDiffRemoved", line.slice((diff[1] ?? "").length)));
+		else after.push(isHint(line) ? paint.fg("dim", line) : dimCalls(paint, line, (t) => paintCallsigns(paint, t, callsigns)));
+	}
+	return [...tree(paint, files), ...after];
 }
 
 /** A message header, as the human reads it: who it is from, to whom, and what kind. */
@@ -505,8 +789,10 @@ interface Route {
 	to: string;
 	/** `ask`, `reply`, …; none for a plain message. */
 	kind?: string;
-	/** Said after the kind, quieter: `about src/db`, `to "the question…"`. */
+	/** Said after the kind, quieter: `about src/db`, `cc delta`. */
 	note?: string;
+	/** A reply: the question it answers, quoted. */
+	re?: string;
 	/** Said after the kind in the tone's colour: `blocked until you reply`. */
 	flag?: string;
 }
@@ -535,7 +821,7 @@ export function routeOf(first: string): Route | null {
 	m = /^(Late reply|Reply) from (\S+(?: \(from their human\))?)$/.exec(strong);
 	if (m) {
 		const about = /^ to your ask (".*")$/.exec(after);
-		return { from: who(m[2] ?? ""), to: "you", kind: m[1] === "Late reply" ? "late reply" : "reply", ...(about?.[1] ? { note: `to ${about[1]}` } : {}) };
+		return { from: who(m[2] ?? ""), to: "you", kind: m[1] === "Late reply" ? "late reply" : "reply", ...(about?.[1] ? { re: about[1] } : {}) };
 	}
 	m = /^Broadcast from (\S+(?: \(from their human\))?)(?: — about (.+))?$/.exec(strong);
 	if (m) return { from: who(m[1] ?? ""), to: "team", ...(m[2] ? { note: `about ${m[2]}` } : {}) };
@@ -543,20 +829,21 @@ export function routeOf(first: string): Route | null {
 }
 
 function styleRoute(paint: Paint, route: Route, color: ThemeColor, callsigns: readonly string[]): string {
-	const muted = (t: string) => paintCallsigns(paint, t, callsigns, (x) => paint.fg("muted", x));
+	const muted = (t: string) => headText(paint, t, callsigns, "muted");
 	const from = /^[a-z0-9][a-z0-9_-]*/.exec(route.from)?.[0] ?? route.from;
-	const sender = `${callsignText(paint, from)}${muted(route.from.slice(from.length))}`;
-	let out = `📡 ${sender} ${muted(`→ ${route.to}`)}`;
-	if (route.kind) out += `${paint.fg("muted", " · ")}${paint.bold(paint.fg(color, route.kind))}`;
-	if (route.flag) out += `${paint.fg("muted", " · ")}${paint.fg(color, route.flag)}`;
+	let out = `${callsignText(paint, from)}${muted(`${route.from.slice(from.length)} → ${route.to}`)}`;
+	if (route.kind) out += `${muted(" · ")}${headText(paint, route.kind, [], color)}`;
+	if (route.flag) out += `${muted(" · ")}${headText(paint, route.flag, [], color)}`;
 	if (route.note) out += muted(` · ${route.note}`);
+	// The question is not this message's: said, but not in the header's weight.
+	if (route.re) out += childText(paint, ` · re ${route.re}`, callsigns);
 	return out;
 }
 
-/** A brief's first line, shortened: `📡 team` (the first brief) or `📡 team update`. */
+/** A brief's first line, shortened: `team` (the first brief) or `team update`. */
 function briefTitle(paint: Paint, first: string): string | null {
-	if (/^📡 Telecom — team update\b/.test(first)) return `📡 ${paint.bold(paint.fg("customMessageLabel", "team update"))}`;
-	if (/^📡 Telecom — /.test(first)) return `📡 ${paint.bold(paint.fg("customMessageLabel", "team"))}`;
+	if (/^📡 Telecom — team update\b/.test(first)) return paint.bold(paint.fg("customMessageLabel", "team update"));
+	if (/^📡 Telecom — /.test(first)) return paint.bold(paint.fg("customMessageLabel", "team"));
 	return null;
 }
 
@@ -583,24 +870,27 @@ export function registerRenderers(pi: ExtensionAPI): void {
 			if (customType === MESSAGE_TYPES.brief && !expanded) {
 				const title = briefTitle(theme, first) ?? styleHeader(theme, first, tone, callsigns);
 				const summary = details.summary ? `${theme.fg("muted", " · ")}${paintCallsigns(theme, details.summary, callsigns, (t) => theme.fg("muted", t))}` : "";
-				return telecomPanel(theme, `${title}${summary}`, edge, outputPad, new Set([0]));
+				return telecomPanel(theme, `${title}${summary}`, edge, outputPad, { clipped: new Set([0]) });
 			}
 			const route = routeOf(first);
-			const header = route
-				? styleRoute(theme, route, tone, callsigns)
-				: customType === MESSAGE_TYPES.brief
-					? (briefTitle(theme, first) ?? styleHeader(theme, first, tone, callsigns))
-					: styleHeader(theme, first, tone, callsigns);
+			const header: Line[] = [
+				route
+					? styleRoute(theme, route, tone, callsigns)
+					: customType === MESSAGE_TYPES.brief
+						? (briefTitle(theme, first) ?? styleHeader(theme, first, tone, callsigns))
+						: styleHeader(theme, first, tone, callsigns),
+			];
 			let lines = rest.join("\n").replace(/^\n+/, "").replace(/\n+$/, "").split("\n");
 			// Folded, the lines written for the model (how to reply, notes in parentheses) are left
 			// out, and blank rows close up: the human reads the message itself.
 			if (!expanded) lines = lines.filter((l) => !isHint(l)).filter((l, i, all) => l.trim() !== "" || (i > 0 && all[i - 1]?.trim() !== ""));
 			while (lines.length > 0 && lines.at(-1)?.trim() === "") lines.pop();
-			const shown = !expanded && lines.length > FOLD_LINES ? lines.slice(0, FOLD_LINES) : lines;
-			const body = styleBody(theme, customType, shown, callsigns);
-			if (shown.length < lines.length) body.push(moreLines(theme, lines.length - shown.length));
-			const text = body.some((l) => l.trim()) ? `${header}\n${body.join("\n")}` : header;
-			return telecomPanel(theme, text, edge, outputPad);
+			const body = lines.some((l) => l.trim()) ? styleBody(theme, customType, lines, callsigns) : [];
+			return telecomPanel(theme, [...header, ...body], edge, outputPad, {
+				// A reply's header quotes the question: one row of it is enough to know which.
+				...(route?.re && !expanded ? { clipped: new Set([0]) } : {}),
+				...(expanded ? {} : { foldRows: FOLD_ROWS }),
+			});
 		});
 	}
 }

@@ -26,6 +26,15 @@ function strip(value: unknown): unknown {
 	return value;
 }
 
+/**
+ * A request's messages, whichever API it is for. Google's are `contents`, compared part by part: a
+ * message after another of the same role may join it as one more part, which still only appends.
+ */
+function messagesOf(p: Record<string, unknown>): Array<Record<string, unknown>> {
+	if (Array.isArray(p.contents)) return p.contents.flatMap((c) => (c.parts ?? []).map((part: unknown) => ({ role: c.role, part })));
+	return Array.isArray(p.messages) ? p.messages : Array.isArray(p.input) ? p.input : [];
+}
+
 const hash = (v: unknown) => createHash("sha256").update(JSON.stringify(v ?? null)).digest("hex").slice(0, 12);
 
 export default function (pi: ExtensionAPI): void {
@@ -35,10 +44,12 @@ export default function (pi: ExtensionAPI): void {
 	let seq = 0;
 	pi.on("before_provider_request", (event) => {
 		const p = strip(event.payload) as Record<string, unknown>;
-		const all = (Array.isArray(p.messages) ? p.messages : Array.isArray(p.input) ? p.input : []) as Array<Record<string, unknown>>;
+		const all = messagesOf(p);
+		// Google keeps the system prompt and the tools under `config`.
+		const config = (p.config ?? {}) as Record<string, unknown>;
 		const systemMsgs = all.filter((m) => m.role === "system" || m.role === "developer");
 		const messages = all.filter((m) => m.role !== "system" && m.role !== "developer").map((m) => JSON.stringify(m));
-		const cur = { system: hash(p.system ?? systemMsgs), tools: hash(p.tools), messages };
+		const cur = { system: hash(p.system ?? config.systemInstruction ?? systemMsgs), tools: hash(p.tools ?? config.tools), messages };
 		let firstDiff = -1;
 		if (prev) {
 			for (let i = 0; i < prev.messages.length; i++) {

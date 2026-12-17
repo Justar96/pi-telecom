@@ -39,7 +39,11 @@ import { type BoardPanel, offStatus, statusText, type TeamSnapshot, TeamWidget, 
 export const OFF_TEXT = "telecom is off in this session. Run /telecom on to reconnect.";
 const CALLSIGN_ENTRY = "telecom-callsign";
 /** How a session name telecom gave starts (`Runtime.nameSession`): one its human gave never does. */
-export const AUTO_NAME_MARK = "📡 ";
+const AUTO_NAME_MARK = "» ";
+/** And how it started before 0.11: a session named then is still telecom's to rename. */
+const OLD_AUTO_NAME_MARK = "📡 ";
+/** Did telecom give the session this name? */
+const isAutoName = (name: string): boolean => name.startsWith(AUTO_NAME_MARK) || name.startsWith(OLD_AUTO_NAME_MARK);
 /** Between the callsign and the task in such a name. */
 const AUTO_NAME_SEP = " · ";
 /** How much of the task such a name carries: the `/resume` list gives a name one line. */
@@ -321,7 +325,7 @@ export class Runtime {
 		// A name telecom gave the session (`nameSession`) repeats its callsign and task: only one
 		// its human gave is a name peers address it by.
 		const name = this.pi.getSessionName();
-		if (name && !name.startsWith(AUTO_NAME_MARK)) this.self.name = name;
+		if (name && !isAutoName(name)) this.self.name = name;
 		else delete this.self.name;
 		const owed = this.ledger.inbound().length;
 		if (owed > 0) this.self.asksOwed = owed;
@@ -899,7 +903,7 @@ export class Runtime {
 		if (!me || !this.cfg.sessionName || me.role === "child" || typeof this.pi.setSessionName !== "function") return;
 		this.step("session name", () => {
 			const current = this.pi.getSessionName();
-			if (current && !current.startsWith(AUTO_NAME_MARK)) return;
+			if (current && !isAutoName(current)) return;
 			const sep = current?.indexOf(AUTO_NAME_SEP) ?? -1;
 			const task = me.task ?? (current && sep !== -1 ? current.slice(sep + AUTO_NAME_SEP.length) : undefined);
 			if (!task) return;

@@ -29,7 +29,7 @@ test("agents in one project get callsigns and see each other; other projects sta
 	assert.equal((await c.tool({ action: "board" })).details.callsign, "alpha", "callsigns are per project");
 	const machine = await a.tool({ action: "board", scope: "machine" });
 	assert.match(machine.text, /p-board-other/);
-	await eventually(() => assert.match(b.status ?? "", /📡 bravo · 1 peer/));
+	await eventually(() => assert.match(b.status ?? "", /telecom bravo · 1 peer/));
 });
 
 test("send wakes the peer; broadcast is passive; status shows on the board", async () => {
@@ -534,17 +534,17 @@ test("session name: a session is named after its callsign and task for /resume; 
 	assert.equal(a.sessionName, undefined, "a bare callsign says less than the first message pi shows");
 	await a.prompt("fix the flaky upload test in the importer");
 	await a.settle();
-	assert.equal(a.sessionName, "📡 alpha · fix the flaky upload test in the importer");
+	assert.equal(a.sessionName, "» alpha · fix the flaky upload test in the importer");
 	// It follows the task and the callsign.
 	await a.prompt("go");
 	await a.tool({ action: "status", message: "port the importer to streaming reads, so a big file never sits in memory at once" });
 	await a.settle();
-	assert.equal(a.sessionName, "📡 alpha · port the importer to streaming reads, so a big file never s…");
+	assert.equal(a.sessionName, "» alpha · port the importer to streaming reads, so a big file never s…");
 	await a.command("name ops");
-	assert.equal(a.sessionName, "📡 ops · port the importer to streaming reads, so a big file never s…");
+	assert.equal(a.sessionName, "» ops · port the importer to streaming reads, so a big file never s…");
 	// It repeats what the board says already: peers are not shown it as the session's name.
 	assert.equal(recordOf(a)?.name, undefined);
-	assert.doesNotMatch((await b.tool({ action: "board" })).text, /"📡/);
+	assert.doesNotMatch((await b.tool({ action: "board" })).text, /"»/);
 	// A name its human gave is the session's name, to peers too.
 	await b.prompt("review the release notes before they go out");
 	await b.settle();
@@ -561,7 +561,7 @@ test("session name: a session is named after its callsign and task for /resume; 
 	track(await resumed.start("resume"));
 	await resumed.prompt("go");
 	await resumed.settle();
-	assert.equal(resumed.sessionName, "📡 ops · port the importer to streaming reads");
+	assert.equal(resumed.sessionName, "» ops · port the importer to streaming reads");
 	// And it can be turned off.
 	withEnv(t, "PI_TELECOM_SESSION_NAME", "off");
 	const c = await session(proj);
@@ -753,9 +753,9 @@ test("tool results render folded by default and in full when expanded", async ()
 	const board = { args: { action: "board" } };
 	const long = { content: [{ type: "text", text: Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n") }], details: { ok: true } };
 	const folded = tool.renderResult(long, { expanded: false, isPartial: false }, theme, board).render(80).join("\n");
-	assert.match(folded, /line 23/);
-	assert.doesNotMatch(folded, /line 24\b/);
-	assert.match(folded, /6 more lines/);
+	assert.match(folded, /line 27/);
+	assert.doesNotMatch(folded, /line 28\b/);
+	assert.match(folded, /2 more lines/);
 	const full = tool.renderResult(long, { expanded: true, isPartial: false }, theme, board).render(80).join("\n");
 	assert.match(full, /line 29/);
 	// Other results: what happened, folded; the guidance for the model once expanded.
@@ -919,7 +919,7 @@ test("lanes: a claim made in another worktree is advisory — noted, the owner t
 		.renderResult({ content: [{ type: "text", text: wide.text }], details: wide.details }, { expanded: false, isPartial: false }, PLAIN_THEME, { args: { action: "claim" } })
 		.render(400)
 		.join("\n");
-	assert.match(drawn, /✓ claimed lib\/\*\*\s*\n▎ ⚠ "lib\/\*\*" overlaps 6 of alpha's claims in the main checkout \([^)]*\): "lib\/f1\.ts", "lib\/f2\.ts", "lib\/f3\.ts", "lib\/f4\.ts" and 2 more\./);
+	assert.match(drawn, /├─ ✓ claimed lib\/\*\*\s*\n▎ └─ ! "lib\/\*\*" overlaps 6 of alpha's claims in the main checkout \([^)]*\): "lib\/f1\.ts", "lib\/f2\.ts", "lib\/f3\.ts", "lib\/f4\.ts" and 2 more\./);
 });
 
 test("lanes: agents started in the main checkout but working in worktrees of their own are told apart by where they edit", async () => {

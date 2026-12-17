@@ -124,17 +124,39 @@ test("send: cc alone tells without asking anyone; a name in both stays asked; a 
 	const unblocking = await a.tool({ action: "send", cc: "charlie", message: "done", unblocks: true });
 	assert.ok(unblocking.isError);
 	assert.match(unblocking.text, /a cc is information only\. Nothing was sent\. .*telecom\(\{ action: "send", to: "charlie", message: "…", unblocks: true \}\)/);
-	// An ask's answer comes back to the asker alone, and a reply goes to whom asked.
-	const ask = await a.tool({ action: "ask", to: "bravo", cc: "charlie", message: "which manifest?" });
-	assert.ok(ask.isError);
-	assert.match(ask.text, /`cc` goes with send.*Nothing was sent\./);
+	// A reply goes to whom asked.
 	const reply = await a.tool({ action: "reply", to: "bravo", cc: "charlie", message: "here" });
 	assert.ok(reply.isError);
-	assert.match(reply.text, /`cc` goes with send.*Nothing was sent\./);
+	assert.match(reply.text, /`cc` goes with send and ask.*Nothing was sent\./);
 	await sleep(100);
 	assert.equal(b.sentOf("telecom-message").length, 2);
 	assert.equal(b.sentOf("telecom-ask").length, 0);
 	assert.equal(c.sentOf("telecom-message").length, 1);
+});
+
+test("ask: cc copies the question as information — who answers is said, nobody else is woken, the answer comes to the asker", async () => {
+	const proj = makeProject("p-flow-ask-cc");
+	const a = await session(proj);
+	const b = await session(proj);
+	const c = await session(proj);
+	await eventually(async () => assert.equal((await a.tool({ action: "board" })).details.peers.length, 2));
+	// A bad copy sends nothing, the ask included.
+	const bad = await a.tool({ action: "ask", to: "bravo", cc: "zulu", message: "which manifest?" });
+	assert.ok(bad.isError);
+	assert.match(bad.text, /cc: no live agent answers to "zulu".*Nothing was sent\./);
+	const ask = await a.tool({ action: "ask", to: "bravo", cc: "charlie, bravo", message: "which manifest?" });
+	assert.ok(!ask.isError, ask.text);
+	assert.match(ask.text, /^asked bravo \(.*\) — handle ask-\S+; cc charlie \(idle — they read it at their next run; a cc does not wake them\)/);
+	assert.deepEqual((ask.details.copied as Array<{ to: string }>).map((r) => r.to), ["charlie"], "a name in both is asked, not copied");
+	await eventually(() => assert.equal(c.sentOf("telecom-message").length, 1));
+	const copy = c.sentOf("telecom-message")[0];
+	assert.match(copy?.content ?? "", /^\*\*📡 Message from alpha — to bravo; cc: you\*\*\n\nwhich manifest\?\n\n\(An ask to bravo, who answers alpha\.\)/);
+	assert.deepEqual(copy?.options, PASSIVE, "a copy never wakes");
+	await eventually(() => assert.equal(b.sentOf("telecom-ask").length, 1));
+	assert.equal(b.sentOf("telecom-ask").length + b.sentOf("telecom-message").length, 1, "the refused ask reached nobody");
+	await b.tool({ action: "reply", message: "manifest r5" });
+	await eventually(() => assert.equal(a.sentOf("telecom-reply").length, 1));
+	assert.equal(c.sentOf("telecom-reply").length, 0);
 });
 
 test("wire: a message's cc is peer data, and a copy's fyi is kept on messages only", () => {

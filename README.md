@@ -30,7 +30,7 @@ directory on this machine: no server, port or configuration. `/telecom` shows th
 ask waiting on it:
 
 ```
-📡 bravo · 1 peer (1 busy) · 1 claim · 1 ask waiting
+telecom bravo · 1 peer (1 busy) · 1 claim · 1 ask waiting
 ```
 
 Other ways to install:
@@ -124,7 +124,7 @@ It publishes:
 - the last 12 files it changed in the repository with pi's `edit` and `write` tools, and the
   last 8 outside it.
 
-Telecom also names the pi session after its callsign and task (`📡 alpha · fix the upload test`),
+Telecom also names the pi session after its callsign and task (`» alpha · fix the upload test`),
 so `/resume`, the terminal title and pi's notifications say which agent a session is and what it
 last worked on, where pi shows a session's first message otherwise. The name follows the task; a
 name you give with `/name` or `--name` is never replaced, and `PI_TELECOM_SESSION_NAME=off` turns
@@ -140,8 +140,8 @@ holder); a teammate queuing for a lock this agent holds is news. A full brief is
 An agent put to work by a peer's message, with no task yet, is reminded to set one.
 
 A teammate joining or leaving mid-run is told as a short update during the run; an idle agent
-hears it in its next brief, and is not woken for it. The human sees `📡 bravo left; foxtrot
-joined`. A peer counts as gone when its process exits, when it leaves on purpose (`/telecom off`,
+hears it in its next brief, and is not woken for it. The human sees `telecom: bravo left;
+foxtrot joined`. A peer counts as gone when its process exits, when it leaves on purpose (`/telecom off`,
 `/new`), or after its record is missing from two refreshes in a row; one missing read is not a
 departure.
 
@@ -350,7 +350,7 @@ or to `subagentOnlyExtensions` in one agent's definition. Each pays the tool's f
 |---|---|---|
 | `board` | `scope?` | The agents in this repository: state, task, claims, recent changes, asks waiting on this agent. `scope: "machine"` lists every agent on the machine. |
 | `send` | `to` or `paths`, `message`, `cc?`, `interrupt?`, `unblocks?` | Messages one agent, or several (`to: "alpha, bravo"`); starts a turn if it is idle (within the wake limit). `cc` copies agents who only need to know, without waking them. `interrupt: false` holds it until a busy agent's run ends. |
-| `ask` | `to` or `paths`, `message`, `timeoutSec?` | Asks one agent and returns at once; the answer arrives as a message that starts a turn. With none within `timeoutSec` (default 1800 s, at most 3600 s), the asker is told. |
+| `ask` | `to` or `paths`, `message`, `cc?`, `timeoutSec?` | Asks one agent and returns at once; the answer arrives as a message that starts a turn. `cc` copies the question to agents who only need to know of it. With none within `timeoutSec` (default 1800 s, at most 3600 s), the asker is told. |
 | `reply` | `message`, `askId?`, `to?`, `unblocks?` | Answers an ask; `askId` is optional when only one is waiting, or when `to` names its asker. With `to` and no ask of theirs open, or with the handle of the agent's own ask, it goes as a message. |
 | `broadcast` | `message`, `paths?`, `scope?` | Messages every agent in the repository. Never starts a turn. |
 | `status` | `message`, `waitingFor?` | Sets the task peers see (up to 400 characters) and whom this agent waits for. |
@@ -433,7 +433,7 @@ included: idle sessions start a turn, busy ones get it before their next step. I
 received it. Sessions on an older telecom get it as a human message, under their wake limit.
 
 `/telecom off` stops messaging and the edit guard, releases claims and ends pending asks; the
-footer reads `📡 off`. The choice survives reloads and resumes, and overrides
+footer reads `telecom off`. The choice survives reloads and resumes, and overrides
 `PI_TELECOM_DISABLE`.
 
 ## Configuration
@@ -460,7 +460,7 @@ Environment variables, read when a session starts or reconnects:
   and handled once. `/reload` keeps the record and inbox, so peers don't see the session leave,
   and keeps its callsign, claims, task and open asks.
 - If one session is open in two pi processes, the younger stops using
-  telecom (`📡 off (session open elsewhere)`).
+  telecom (`telecom off (session open elsewhere)`).
 - Hooks catch their own errors and let the tool run (pi would treat a throw as a
   block). Each step of the background loop is caught on its own. A disposed session's record is
   removed, and a missing record is rewritten within about a second.

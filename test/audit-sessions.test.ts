@@ -260,6 +260,19 @@ test("audit: news between runs, and the turns it made pi take that nothing else 
 	assert.equal(value(lines, "prompt tokens those turns read"), "5000");
 });
 
+test("audit: paths a model wrote as one string are read as the list of one telecom got", () => {
+	const { status, out } = audit([
+		[
+			{ type: "session", id: "s5", timestamp: new Date(T0).toISOString(), cwd: "/p" },
+			assistant(1, [call("p1", { action: "release", paths: "@cargo" })]),
+			result(1, "p1", "telecom: none of those match your claims: src/**", {}, true),
+			assistant(2, [call("p2", { action: "claim", paths: "@cargo" })]),
+			result(2, "p2", "Claimed @cargo.", { ok: true }),
+		],
+	]);
+	assert.equal(status, 0, out);
+});
+
 test("audit: no session with a telecom call is a missing precondition (exit 2)", () => {
 	const { status, out } = audit([[{ type: "session", id: "s2", timestamp: new Date(T0).toISOString(), cwd: "/p" }, assistant(1, [], "hello")]]);
 	assert.equal(status, 2, out);

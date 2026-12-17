@@ -85,8 +85,8 @@ try {
 	a = startPi("agent-a", { cwd: project, env });
 	b = startPi("agent-b", { cwd: project, env });
 	// 1. both load the extension and publish a callsign in the footer
-	const statusA = await a.waitFor(isStatus(/📡 (alpha|bravo)/), 30_000).catch(() => null);
-	const statusB = await b.waitFor(isStatus(/📡 (alpha|bravo)/), 30_000).catch(() => null);
+	const statusA = await a.waitFor(isStatus(/telecom (alpha|bravo)/), 30_000).catch(() => null);
+	const statusB = await b.waitFor(isStatus(/telecom (alpha|bravo)/), 30_000).catch(() => null);
 	check("both pi processes load telecom and set a footer status", Boolean(statusA && statusB),
 		`a: ${a.stderr().slice(-400)}\nb: ${b.stderr().slice(-400)}`);
 	if (!statusA || !statusB) throw new Error("setup");
@@ -127,11 +127,11 @@ try {
 	check("a rename is visible to the peer", Boolean(board2), a.notifies().slice(-1)[0]);
 
 	// 5. a real /reload in B: A keeps seeing B, a message sent during the reload is not lost
-	const statusCount = b.records.filter(isStatus(/📡/)).length;
+	const statusCount = b.records.filter(isStatus(/telecom/)).length;
 	const reloadId = b.send({ type: "prompt", message: "/reload" });
 	await a.command("/telecom broadcast sent while you reload");
 	await b.waitFor((r) => r.type === "response" && r.id === reloadId, 20_000).catch(() => null);
-	await b.waitFor((r) => isStatus(/📡/)(r) && b.records.filter(isStatus(/📡/)).indexOf(r) >= statusCount, 20_000).catch(() => null);
+	await b.waitFor((r) => isStatus(/telecom/)(r) && b.records.filter(isStatus(/telecom/)).indexOf(r) >= statusCount, 20_000).catch(() => null);
 	const afterReload = await b
 		.waitFor((r) => r.type === "message_end" && r.message?.customType === "telecom-broadcast" && /while you reload/.test(JSON.stringify(r.message.content)), 15_000)
 		.catch(() => null);
@@ -143,7 +143,7 @@ try {
 	// 6. B leaves; A's human is told who left, and A's board empties
 	const leftOffset = a.records.length;
 	await b.stop();
-	const leftNotice = await a.waitFor(isNotify(/📡 .*\bops left/), 10_000, leftOffset).catch(() => null);
+	const leftNotice = await a.waitFor(isNotify(/telecom: .*\bops left/), 10_000, leftOffset).catch(() => null);
 	// On failure, everything needed to tell a missed notice from a missed departure: all of A's
 	// notices, its footer since B stopped, and what the switchboard holds now.
 	const leftDetail = () => {
@@ -164,7 +164,7 @@ try {
 
 	// 6b. the team log, across processes: B's history outlives B, and its real /reload was no leave
 	await a.command("/telecom log");
-	const log = await a.waitFor(isNotify(/📡 Team log/), 10_000).catch(() => null);
+	const log = await a.waitFor(isNotify(/^Team log/), 10_000).catch(() => null);
 	check(
 		"the team log in A shows its broadcast, and B leaving once, as ops: its real /reload was no departure",
 		Boolean(log && /\bops left/.test(log.message) && log.message.match(/ left/g)?.length === 1 && /heads-up: I'm refactoring the auth module/.test(log.message)),
@@ -176,7 +176,7 @@ try {
 	const sid = "11111111-2222-4333-8444-555555555555";
 	const s1 = startPi("dup-1", { cwd: project, env, session: ["--session-dir", sessionDir, "--session-id", sid] });
 	extra.push(s1);
-	await s1.waitFor(isStatus(/📡/), 30_000);
+	await s1.waitFor(isStatus(/telecom/), 30_000);
 	const s2 = startPi("dup-2", { cwd: project, env, session: ["--session-dir", sessionDir, "--session-id", sid] });
 	extra.push(s2);
 	const backedOff = await s2.waitFor(isStatus(/off \(session open elsewhere\)/), 15_000).catch(() => null);
@@ -189,17 +189,17 @@ try {
 	// and `/clone` do): pi tears the old session down first, so the new one is not its subagent
 	const renewed = startPi("renewed", { cwd: project, env, session: ["--session-dir", join(scratch, "sessions-renewed")] });
 	extra.push(renewed);
-	await renewed.waitFor(isStatus(/📡/), 30_000);
+	await renewed.waitFor(isStatus(/telecom/), 30_000);
 	const stateId = renewed.send({ type: "get_state" });
 	const state = await renewed.waitFor((r) => r.type === "response" && r.id === stateId, 10_000).catch(() => null);
 	const parentSession = state?.data?.sessionFile;
 	check("get_state names the session file", typeof parentSession === "string", JSON.stringify(state));
 	if (typeof parentSession === "string") {
-		const statusesBefore = renewed.records.filter(isStatus(/📡/)).length;
+		const statusesBefore = renewed.records.filter(isStatus(/telecom/)).length;
 		const newId = renewed.send({ type: "new_session", parentSession });
 		await renewed.waitFor((r) => r.type === "response" && r.id === newId, 15_000).catch(() => null);
 		await renewed
-			.waitFor((r) => isStatus(/📡/)(r) && renewed.records.filter(isStatus(/📡/)).indexOf(r) >= statusesBefore, 15_000)
+			.waitFor((r) => isStatus(/telecom/)(r) && renewed.records.filter(isStatus(/telecom/)).indexOf(r) >= statusesBefore, 15_000)
 			.catch(() => null);
 		await renewed.command("/telecom");
 		const own = await renewed.waitFor(isNotify(/You are /), 10_000).catch(() => null);
@@ -230,7 +230,7 @@ try {
 		const main = startPi("main-agent", { cwd: repo, env });
 		const wt = startPi("lane-agent", { cwd: lane, env });
 		extra.push(main, wt);
-		await main.waitFor(isStatus(/📡 \w+ · 1 peer/), 30_000).catch(() => null);
+		await main.waitFor(isStatus(/telecom \w+ · 1 peer/), 30_000).catch(() => null);
 		await main.command("/telecom");
 		const laneBoard = await main.waitFor(isNotify(/You are /), 10_000).catch(() => null);
 		check(
@@ -259,8 +259,8 @@ try {
 	await leader.command("/telecom run review your changes");
 	await Promise.all([leader, worker].map((agent, i) => agent.waitFor(settled, 15_000, taskOffsets[i])));
 	check("/telecom run starts real turns in the caller and its peer", [leader, worker].every((agent, i) => completed(agent, taskOffsets[i])));
-	const workerStatus = worker.records.filter(isStatus(/📡/)).at(-1)?.statusText ?? "";
-	const workerCallsign = workerStatus.match(/📡 ([\w-]+)/)?.[1];
+	const workerStatus = worker.records.filter(isStatus(/telecom/)).at(-1)?.statusText ?? "";
+	const workerCallsign = workerStatus.match(/telecom ([\w-]+)/)?.[1];
 	if (!workerCallsign) throw new Error("task worker has no callsign");
 
 	// Hold a real stream while several messages are steered in, then use the remaining idle wake.
@@ -392,19 +392,19 @@ try {
 	};
 	const worked = startPi("worked", { cwd: resumeProject, env, args: taskArgs, noTelecom: true, session: resumeSession, unnamed: true });
 	extra.push(worked);
-	await worked.waitFor(isStatus(/📡 alpha/), 30_000);
+	await worked.waitFor(isStatus(/telecom alpha/), 30_000);
 	const workedOffset = worked.records.length;
 	await worked.command("tidy the changelog before the release");
 	await worked.waitFor(settled, 15_000, workedOffset);
 	const autoName = await sessionNameOf(worked);
-	check("a session its human did not name is named after its callsign and task, for /resume", autoName === "📡 alpha · tidy the changelog before the release", String(autoName));
+	check("a session its human did not name is named after its callsign and task, for /resume", autoName === "» alpha · tidy the changelog before the release", String(autoName));
 	await worked.stop();
 	const opened = startPi("opened", { cwd: resumeProject, env });
 	extra.push(opened);
-	const tookWord = await opened.waitFor(isStatus(/📡 alpha/), 30_000).catch(() => null);
+	const tookWord = await opened.waitFor(isStatus(/telecom alpha/), 30_000).catch(() => null);
 	const resumed = startPi("resumed", { cwd: resumeProject, env, args: taskArgs, noTelecom: true, session: resumeSession, unnamed: true });
 	extra.push(resumed);
-	await resumed.waitFor(isStatus(/📡/), 30_000);
+	await resumed.waitFor(isStatus(/telecom/), 30_000);
 	await resumed.command("/telecom");
 	const resumedBoard = await resumed.waitFor(isNotify(/You are /), 10_000).catch(() => null);
 	check(
@@ -420,7 +420,7 @@ try {
 	const taskSeen = await opened.waitFor(isNotify(/task: tidy the changelog before the release/), 10_000, taskOffset).catch(() => null);
 	check("the resumed session still has the task it had before the restart, on its teammate's board", Boolean(taskSeen), opened.notifies().slice(-1)[0]);
 	const keptName = await sessionNameOf(resumed);
-	check("the resumed session still carries that name", keptName === "📡 alpha · tidy the changelog before the release", String(keptName));
+	check("the resumed session still carries that name", keptName === "» alpha · tidy the changelog before the release", String(keptName));
 	check("a name its human gave a session is left alone", (await sessionNameOf(leader)) === "task-leader");
 } catch (error) {
 	if (error.message !== "setup") {

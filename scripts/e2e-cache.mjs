@@ -126,7 +126,7 @@ async function scenario({ withTelecom, run: n }) {
 		} else {
 			await new Promise((r) => setTimeout(r, 2_000));
 		}
-		const csB = a ? b.records.filter(isStatus(/📡/)).at(-1).statusText.match(/📡 (\w+)/)[1] : null;
+		const csB = a ? b.records.filter(isStatus(/telecom/)).at(-1).statusText.match(/telecom (\w+)/)[1] : null;
 
 		await run(b, B_PROMPTS[0]);
 		if (a) {
@@ -238,6 +238,9 @@ try {
 	const disturbed = withRuns.filter((r) => ["telecom-change", "telecom-broadcast", "telecom-brief", "telecom-message"].every((k) => r.kinds.includes(k)));
 	check(`telecom actually disturbed B (notice, broadcast, brief, steered message) in every run`, disturbed.length === withRuns.length,
 		withRuns.map((r) => r.kinds.join(", ")).join(" | "));
+	// A payload the probe finds no messages in would pass every comparison below.
+	const unread = withRuns.flatMap((r) => r.rows.filter((row) => row.messages === 0));
+	check("the probe read the messages of every request", unread.length === 0, `${unread.length} requests in a form cache-probe.ts does not know`);
 	const broken = withRuns.flatMap((r) => r.rows.filter((row) => row.prefixIntact === false || row.systemSame === false || row.toolsSame === false));
 	check("every request with telecom is a pure append (system, tools and message prefix unchanged)", broken.length === 0,
 		JSON.stringify(broken, null, 1));

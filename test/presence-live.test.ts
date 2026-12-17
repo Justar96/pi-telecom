@@ -231,14 +231,14 @@ test("team: the human is told by name who joined and who left; a rename is neith
 	const b = await session(proj);
 	await sleep(150); // past the startup ticks, whose joins are the team as it was
 	const c = await session(proj);
-	await eventually(() => assert.ok(a.notified.some((n) => /📡 charlie joined/.test(n)), a.notified.join(" | ")));
+	await eventually(() => assert.ok(a.notified.some((n) => /telecom: charlie joined/.test(n)), a.notified.join(" | ")));
 	await c.command("name ops");
 	await sleep(150);
 	assert.ok(!a.notified.some((n) => /left|ops joined/.test(n)), `a rename is not a leave and a join: ${a.notified.join(" | ")}`);
 	await b.stop();
-	await eventually(() => assert.ok(a.notified.some((n) => /📡 bravo left/.test(n)), a.notified.join(" | ")));
+	await eventually(() => assert.ok(a.notified.some((n) => /telecom: bravo left/.test(n)), a.notified.join(" | ")));
 	await c.stop();
-	await eventually(() => assert.ok(a.notified.some((n) => /📡 ops left/.test(n)), "named by its callsign now"));
+	await eventually(() => assert.ok(a.notified.some((n) => /telecom: ops left/.test(n)), "named by its callsign now"));
 });
 
 test("team: a known peer leaving is news even in the first ticks, which a loaded machine may still be in", async (t) => {
@@ -249,7 +249,7 @@ test("team: a known peer leaving is news even in the first ticks, which a loaded
 	withEnv(t, "PI_TELECOM_TICK_MS", "400");
 	const a = await session(proj);
 	await b.stop();
-	await eventually(() => assert.ok(a.notified.some((n) => /📡 alpha left/.test(n)), a.notified.join(" | ")), 3_000);
+	await eventually(() => assert.ok(a.notified.some((n) => /telecom: alpha left/.test(n)), a.notified.join(" | ")), 3_000);
 });
 
 test("team: a peer that renames and leaves between two refreshes is named as the human last saw it", async (t) => {
@@ -263,7 +263,7 @@ test("team: a peer that renames and leaves between two refreshes is named as the
 	await a.command("");
 	assert.ok(a.notified.some((n) => /• ops/.test(n)), a.notified.join(" | "));
 	await b.stop();
-	await eventually(() => assert.ok(a.notified.some((n) => /📡 ops left/.test(n)), a.notified.join(" | ")), 3_000);
+	await eventually(() => assert.ok(a.notified.some((n) => /telecom: ops left/.test(n)), a.notified.join(" | ")), 3_000);
 });
 
 test("team: a peer record missing for less than a refresh is not a departure; one that stays missing is", async (t) => {
@@ -291,7 +291,7 @@ test("team: a peer record missing for less than a refresh is not a departure; on
 	assert.ok(!a.notified.some((n) => /left/.test(n)), `no false departure: ${a.notified.join(" | ")}`);
 	assert.equal(a.notified.filter((n) => /zulu joined/.test(n)).length, 1, "nor a second join");
 	net.removePresence("flapping-peer-0001");
-	await eventually(() => assert.ok(a.notified.some((n) => /📡 zulu left/.test(n)), a.notified.join(" | ")));
+	await eventually(() => assert.ok(a.notified.some((n) => /telecom: zulu left/.test(n)), a.notified.join(" | ")));
 });
 
 // ------------------------------------------------------------------ the model, mid-run

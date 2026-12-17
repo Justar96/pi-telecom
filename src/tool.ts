@@ -19,25 +19,29 @@ import {
 	boardCallsigns,
 	callsignText,
 	dimCalls,
-	HangingText,
-	moreLines,
+	childText,
+	foldedText,
+	headText,
+	type Line,
 	paintCallsigns,
-	plainText,
 	proseStyler,
 	styleBoard,
+	styleLog,
 	telecomPanel,
+	tilde,
+	tree,
 } from "./render.ts";
 import { clip } from "./util.ts";
 
 const TOOL_NAME = "telecom";
 
-/** Tool results are folded to this many lines until expanded. */
-const RESULT_FOLD_LINES = 8;
+/** Tool results are folded to this many screen rows until expanded. */
+const RESULT_FOLD_ROWS = 8;
 /** The board and the log fold later: they are the answer the call asked for. */
-const BOARD_FOLD_LINES = 24;
+const BOARD_FOLD_ROWS = 28;
 /** A call's message is previewed up to this many characters until expanded. */
 const CALL_PREVIEW_CHARS = 400;
-/** Where a delivery report lists the agents it did not reach; the result renderer draws it in red. */
+/** Where a delivery report lists the agents it did not reach. */
 const FAILED_MARK = " (failed: ";
 
 const TOOL_ACTIONS = ["board", "send", "ask", "reply", "broadcast", "status", "claim", "release", "log"] as const;
@@ -55,7 +59,7 @@ const TOOL_PARAMETERS = Type.Object({
 				"Project-relative paths or globs. claim/release: what to reserve (an absolute path into a worktree claims it there only). send/ask without `to`: reach whoever claims or last changed them. broadcast: what it is about.",
 		}),
 	),
-	cc: Type.Optional(Type.String({ description: 'send: teammates who only need to know, comma-separated ("charlie, delta"); they read it at their next step or run and are never woken by it.' })),
+	cc: Type.Optional(Type.String({ description: 'send/ask: teammates who only need to know, comma-separated ("charlie, delta"); they read it at their next step or run and are never woken by it.' })),
 	interrupt: Type.Optional(Type.Boolean({ description: "send: false holds it until a busy recipient's current run ends (a request that can wait); an idle one is still woken. Default true." })),
 	timeoutSec: Type.Optional(Type.Number({ description: "ask: seconds until you are told no answer came (default 1800)." })),
 	queue: Type.Optional(Type.Boolean({ description: "claim: false refuses a held @lock instead of waiting in line for it, and takes several @locks all or none (default: wait; you get it, and are woken, when it frees)." })),
@@ -121,7 +125,7 @@ export interface Reached {
 	via?: string;
 	/** "idle — this wakes them", "busy — it reaches them before their next step", …. */
 	hint: string;
-	/** send: a copy (`cc`), information that never wakes them. */
+	/** send, ask: a copy (`cc`), information that never wakes them. */
 	cc?: true;
 }
 
@@ -159,6 +163,9 @@ export interface SendDetails {
 
 export interface AskDetails extends Reached {
 	askId: string;
+	/** The copies (`cc`) it reached, and the agents one did not reach. */
+	copied?: Reached[];
+	failed?: string[];
 }
 
 export interface ReplyDetails {
@@ -290,7 +297,7 @@ export const TOOL_SPEC = {
 
 	// telecom draws its own panel (the same one peers' messages arrive in), not pi's green tool box:
 	// coordination reads as one thread in the transcript. The call and the result are two panels
-	// with one edge (`render.ts`, `Panel`). omp ignores this and draws its own card (`framed`).
+	// with one edge (`render.ts`, `Panel`), and what came of the call hangs from it on branches. omp ignores this and draws its own card (`framed`).
 	renderShell: "self",
 
 	renderCall(args, theme, last) {
@@ -309,11 +316,11 @@ export const TOOL_SPEC = {
 			: context.expanded
 				? `${header}\n${paint(message)}`
 				: `${header}${theme.fg("muted", "  ")}${paint(clip(message.replace(/\s+/g, " "), CALL_PREVIEW_CHARS))}`;
-		return framed(context, theme, text, edgeColor(args, context.isError), context.expanded ? new Set() : new Set([0]));
+		return framed(context, theme, text, edgeColor(args, context.isError), context.expanded ? {} : { clipped: new Set([0]) });
 	},
 
-	// Folded: what happened, in a row or two (a board or an answer, up to RESULT_FOLD_LINES); the
-	// guidance written for the model shows once expanded.
+	// Folded: what happened, a branch for each thing (a board or a log: as it is, up to its fold);
+	// the guidance written for the model shows once expanded, as the last branch.
 	renderResult(result, options, theme, last) {
 		const { expanded, isPartial } = options;
 		const context = renderContext<ToolParams>(last, options);
@@ -324,33 +331,33 @@ export const TOOL_SPEC = {
 		const details = (result.details ?? {}) as Record<string, unknown>;
 		const failed = context.isError || details.ok === false;
 		const names = [...mentioned(context.args), ...detailCallsigns(details)];
-		let lines: string[];
+		const edge = edgeColor(context.args, failed);
 		if (isPartial) {
-			lines = [paintCallsigns(theme, `◌ ${text || "working…"}`, names, (t) => theme.fg("muted", t))];
-		} else if (failed) {
+			return framed(context, theme, tree(theme, [[paintCallsigns(theme, `◌ ${text || "working…"}`, names, (t) => theme.fg("muted", t))]]), edge);
+		}
+		if (failed) {
 			// A refusal says what to do next: that is for the human too, so it is never cut.
 			// Styled line by line: a colour does not carry past a line break once the text is wrapped.
 			const reason = text.replace(/^telecom: /, "").split("\n");
 			const paintLine = (l: string) => dimCalls(theme, l, (t) => paintCallsigns(theme, t, names, (x) => theme.fg("error", x)));
-			lines = reason.map((l, i) => (i === 0 ? `${theme.fg("error", "✗")} ${paintLine(l)}` : `  ${paintLine(l)}`));
-		} else {
-			lines = resultRows(context.args, text, details, names, theme)
-				.filter((l) => expanded || !l.quiet)
-				.map((l) => l.text);
+			return framed(context, theme, tree(theme, [reason.map((l, i) => (i === 0 ? `${theme.fg("error", "✗")} ${paintLine(l)}` : `  ${paintLine(l)}`))]), edge);
 		}
-		// A board or log is what was asked for: it folds later than other results.
-		const fold = context.args?.action === "board" || context.args?.action === "log" ? BOARD_FOLD_LINES : RESULT_FOLD_LINES;
-		if (!expanded && lines.length > fold) lines = [...lines.slice(0, fold), moreLines(theme, lines.length - fold)];
-		return framed(context, theme, lines.join("\n"), edgeColor(context.args, failed));
+		// A board or a log is the answer the call asked for: its text is the view, drawn as the panel draws it.
+		const action = context.args?.action;
+		if (action === "board" || action === "log") {
+			const view = action === "board" ? styleBoard(theme, text, [...names, ...boardCallsigns(text)], { title: true }) : styleLog(theme, text);
+			return framed(context, theme, view, edge, expanded ? {} : { foldRows: BOARD_FOLD_ROWS });
+		}
+		return framed(context, theme, tree(theme, resultBranches(context.args, text, details, names, theme, expanded)), edge, expanded ? {} : { foldRows: RESULT_FOLD_ROWS });
 	},
 } satisfies Omit<ToolDefinition<typeof TOOL_PARAMETERS>, "execute">;
 
 // ------------------------------------------------------------------ how a call and its result look
 
 /** The tool's rendering in telecom's panel on pi; bare on omp, which draws its own tinted card. */
-function framed(context: RenderContext<ToolParams>, theme: Theme, text: string, edge: ThemeColor, clipped: ReadonlySet<number> = new Set()): Component {
-	if (context.host === "omp") return new HangingText(text, clipped);
-	return telecomPanel(theme, text, edge, context.outputPad, clipped);
+function framed(context: RenderContext<ToolParams>, theme: Theme, text: string | readonly Line[], edge: ThemeColor, opts: { clipped?: ReadonlySet<number>; foldRows?: number } = {}): Component {
+	if (context.host === "omp") return foldedText(theme, text, opts);
+	return telecomPanel(theme, text, edge, context.outputPad, opts);
 }
 
 /** The callsign `to` names, when it names one (it may also be a session name or an id). */
@@ -375,7 +382,7 @@ function detailCallsigns(details: Record<string, unknown>): string[] {
 		if (Array.isArray(list)) list.forEach(add);
 	}
 	// The agents inside lists of facts: whom a message reached, who holds what a claim did not take.
-	for (const [key, field] of [["sent", "to"], ["notClaimed", "by"], ["overlaps", "owner"]] as const) {
+	for (const [key, field] of [["sent", "to"], ["copied", "to"], ["notClaimed", "by"], ["overlaps", "owner"]] as const) {
 		const list = details[key];
 		if (Array.isArray(list)) for (const item of list) if (item && typeof item === "object") add((item as Record<string, unknown>)[field]);
 	}
@@ -392,22 +399,30 @@ function edgeColor(args: Partial<ToolParams> | undefined, failed: boolean): Them
 /** Actions whose `message` another agent reads. */
 const PROSE_ACTIONS: ReadonlySet<string> = new Set(["send", "ask", "reply", "broadcast"]);
 
-/** `📡 send → bravo`, `📡 claim src/auth/**`, `📡 broadcast → the team · about src/db`. */
+/** The recipients of a `send` to several, or of its copies. A single name may be a session's, which has no colour. */
+function namesIn(list: string): string[] {
+	return list.includes(",") || CALLSIGN_PATTERN.test(list.trim()) ? list.split(",").map((n) => n.trim()).filter((n) => CALLSIGN_PATTERN.test(n)) : [];
+}
+
+/** `send → bravo · cc delta`, `claim src/auth/**`, `broadcast → the team · about src/db`. */
 function callHeader(args: Partial<ToolParams>, theme: Theme, expanded = false): string {
 	const action = args.action ?? "…";
-	const muted = (t: string) => theme.fg("muted", t);
+	// All of the header is bold; the message that may follow it on the row is not.
+	const muted = (t: string) => headText(theme, t, [], "muted");
 	const arrow = muted(" → ");
-	const paths = (args.paths ?? []).filter((p) => p.trim());
-	const pathList = plainText(theme, paths.join(", "));
-	let head = `📡 ${theme.bold(theme.fg("toolTitle", action))}`;
+	// As the model wrote them, before pi checks them against the schema: one path may be a bare string.
+	const paths = [args.paths ?? []].flat().filter((p) => typeof p === "string" && p.trim());
+	const pathList = headText(theme, tilde(paths.join(", ")));
+	let head = theme.bold(theme.fg("toolTitle", action));
 	const to = args.to?.trim();
 	const callsign = targetCallsign(args);
-	const who = callsign ? callsignText(theme, callsign) : to ? theme.bold(plainText(theme, to)) : "";
+	const who = callsign ? callsignText(theme, callsign) : to ? headText(theme, to, namesIn(to), to.includes(",") ? "muted" : "text") : "";
 	switch (action) {
 		case "send":
 		case "ask":
 			if (who) head += arrow + who;
 			else if (paths.length) head += `${arrow}${muted("whoever owns ")}${pathList}`;
+			if (args.cc?.trim()) head += muted(`${who || paths.length ? " · " : " "}cc `) + headText(theme, args.cc.trim(), namesIn(args.cc), "muted");
 			if (action === "ask" && args.timeoutSec && args.timeoutSec > 0) head += muted(` · open ${Math.round(Math.min(args.timeoutSec, MAX_ASK_TIMEOUT_MS / 1000))}s`);
 			break;
 		case "reply":
@@ -420,10 +435,10 @@ function callHeader(args: Partial<ToolParams>, theme: Theme, expanded = false): 
 			if (paths.length) head += muted(" · about ") + pathList;
 			break;
 		case "claim":
-			if (paths.length) head += ` ${theme.bold(pathList)}`;
+			if (paths.length) head += ` ${pathList}`;
 			break;
 		case "release":
-			head += paths.length ? ` ${theme.bold(pathList)}` : muted(" every claim");
+			head += paths.length ? ` ${pathList}` : muted(" every claim");
 			break;
 		case "board":
 			if (args.scope === "machine") head += muted(" · every agent on this machine");
@@ -435,10 +450,9 @@ function callHeader(args: Partial<ToolParams>, theme: Theme, expanded = false): 
 	return head;
 }
 
-/** A result row: `quiet` rows are the text written for the model, shown once expanded. */
+/** One thing a result says: a branch under its call. */
 interface Row {
 	text: string;
-	quiet?: boolean;
 }
 
 /** How rows are styled: callsigns in their colours (`say`), or muted with calls dimmed (`muted`). */
@@ -453,9 +467,9 @@ function done({ theme, say }: Paint, text: string): Row {
 	return { text: `${theme.fg("success", "✓")} ${say(text)}` };
 }
 
-/** "⚠ …": news the human should see folded, already styled. */
+/** "! …": news the human should see folded, already styled. */
 function warned(theme: Theme, styled: string): Row {
-	return { text: `${theme.fg("warning", "⚠")} ${styled}` };
+	return { text: `${theme.fg("warning", "!")} ${styled}` };
 }
 
 /** The paths a call names, trimmed, without blanks (as `actions.ts` reads them). */
@@ -464,29 +478,31 @@ function argPaths(args: Partial<ToolParams> | undefined): string[] {
 }
 
 /**
- * A successful result, for the human: what happened, drawn from its `details`, then the text written
- * for the model, word for word and quieter, once expanded. The text is never parsed, so the model's
- * wording can change without the view noticing. A result saved by an older telecom carries no facts
- * to draw (`factRows` returns null): its text is shown as it is.
+ * A successful result, for the human: a branch for each thing that happened, drawn from its
+ * `details`, then, once expanded, the text written for the model, word for word and quieter. The
+ * text is never parsed, so the model's wording can change without the view noticing. A result saved
+ * by an older telecom carries no facts to draw (`factRows` returns null): its text is shown as it is.
  */
-function resultRows(args: Partial<ToolParams> | undefined, text: string, details: Record<string, unknown>, names: readonly string[], theme: Theme): Row[] {
+function resultBranches(
+	args: Partial<ToolParams> | undefined,
+	text: string,
+	details: Record<string, unknown>,
+	names: readonly string[],
+	theme: Theme,
+	expanded: boolean,
+): Line[][] {
 	const paint: Paint = {
 		theme,
-		say: (t) => paintCallsigns(theme, t, names),
-		muted: (t) => dimCalls(theme, t, (s) => paintCallsigns(theme, s, names, (x) => theme.fg("muted", x))),
+		say: (t) => childText(theme, tilde(t), names),
+		muted: (t) => dimCalls(theme, tilde(t), (s) => childText(theme, s, names)),
 	};
-	// A board or a log is the answer the call asked for: its text is the view, styled as a panel.
-	if (args?.action === "board" || args?.action === "log") {
-		return styleBoard(theme, text, [...names, ...boardCallsigns(text)], { title: true })
-			.split("\n")
-			.map((l) => ({ text: l }));
-	}
 	const facts = factRows(args, details, paint);
-	const told = text
-		.split("\n")
-		.filter((l) => l.trim())
-		.map((l) => ({ text: paint.muted(l), quiet: facts !== null }));
-	return [...(facts ?? []), ...told];
+	const branches: Line[][] = (facts ?? []).map((row) => [row.text]);
+	if (expanded || facts === null) {
+		const told = text.split("\n").filter((l) => l.trim());
+		if (told.length > 0) branches.push(told.map((l) => dimCalls(theme, l, (s) => childText(theme, s, names, "dim"))));
+	}
+	return branches;
 }
 
 /** What a result says happened, from its facts; null when it carries none (an older telecom wrote it). */
@@ -498,7 +514,7 @@ function factRows(args: Partial<ToolParams> | undefined, details: Record<string,
 			return askRows(details, paint);
 		case "reply":
 			// No ask was waiting (or the handle was this agent's own ask), so it went as a message.
-			if (details.asMessage === true) return sentRows(details, paint, " as a message");
+			if (details.asMessage === true) return sentRows(details, paint, "as a message");
 			return typeof details.to === "string" ? [done(paint, `replied to ${details.to}`)] : null;
 		case "broadcast":
 			return broadcastRows(details, argPaths(args), paint);
@@ -518,31 +534,52 @@ function reachedName(reached: Reached): string {
 	return reached.via ? `${reached.to}, which ${reached.via}` : reached.to;
 }
 
-/** "✓ sent to bravo · idle — this wakes them": whom a message reached, and when each reads it. */
-function sentRows(details: Record<string, unknown>, paint: Paint, how: string): Row[] | null {
-	if (!Array.isArray(details.sent)) return null;
-	const { sent, to } = details as unknown as SendDetails;
-	const [only] = sent;
-	if (only && sent.length === 1 && to !== undefined) {
-		return [{ text: `${paint.theme.fg("success", "✓")} ${paint.say(`sent to ${reachedName(only)}${how}`)}${paint.theme.fg("muted", ` · ${only.hint}`)}` }];
-	}
-	return [done(paint, `sent to ${sent.map((r) => `${r.cc ? "cc " : ""}${reachedName(r)} (${r.hint})`).join("; ")}${how}`)];
+/** When a message is read, for the human: the sentences the model gets, in two words. Any other is shown whole. */
+const SHORT_HINT: Readonly<Record<string, string>> = {
+	"idle — this wakes them": "idle, woken",
+	"idle — they read it at their next run; a cc does not wake them": "idle, not woken",
+	"busy — it reaches them before their next step": "busy, next step",
+	"busy — it reaches them when their current run ends": "busy, after this run",
+};
+
+/** "✓ bravo · idle, woken": an agent it reached, and when it reads it. */
+function reachedRow(reached: Reached, { theme, say }: Paint, how = ""): Row {
+	const quiet = [reached.cc ? "cc" : "", how, SHORT_HINT[reached.hint] ?? reached.hint].filter(Boolean).map((t) => ` · ${t}`).join("");
+	return { text: `${theme.fg(reached.cc ? "muted" : "success", "✓")} ${say(reachedName(reached))}${theme.fg("dim", quiet)}` };
 }
 
-/** "✓ asked bravo (idle — this wakes them) · ask-…". The answer arrives later, as a reply message (`render.ts`). */
+/** "✗ not delivered to delta", when someone was missed. */
+function missedRows(failed: unknown, { theme }: Paint): Row[] {
+	if (!Array.isArray(failed) || failed.length === 0) return [];
+	return [{ text: `${theme.fg("error", "✗")} ${theme.fg("error", `not delivered to ${failed.join(", ")}`)}` }];
+}
+
+/** Whom a message reached, a branch each, and whom it did not. */
+function sentRows(details: Record<string, unknown>, paint: Paint, how: string): Row[] | null {
+	if (!Array.isArray(details.sent)) return null;
+	const { sent } = details as unknown as SendDetails;
+	return [...sent.map((r) => reachedRow(r, paint, how)), ...missedRows(details.failed, paint)];
+}
+
+/** "✓ bravo · idle — this wakes them · ask-…", then its copies. The answer arrives later, as a reply message (`render.ts`). */
 function askRows(details: Record<string, unknown>, paint: Paint): Row[] | null {
 	if (typeof details.hint !== "string") return null;
 	const ask = details as unknown as AskDetails;
-	return [{ text: `${paint.theme.fg("success", "✓")} ${paint.say(`asked ${reachedName(ask)} (${ask.hint})`)}${paint.theme.fg("dim", ` · ${ask.askId}`)}` }];
+	const asked = reachedRow(ask, paint);
+	return [
+		{ text: `${asked.text}${paint.theme.fg("dim", ` · ${ask.askId}`)}` },
+		...(ask.copied ?? []).map((r) => reachedRow(r, paint)),
+		...missedRows(ask.failed, paint),
+	];
 }
 
-/** "✓ broadcast to bravo (failed: delta) · about src/db: …": who got it, and when, for a focused one. */
-function broadcastRows(details: Record<string, unknown>, about: readonly string[], { theme, say }: Paint): Row[] | null {
+/** "✓ reached bravo · about src/db: …": who got it, and when, for a focused one. */
+function broadcastRows(details: Record<string, unknown>, about: readonly string[], paint: Paint): Row[] | null {
 	if (!Array.isArray(details.reached) || !Array.isArray(details.failed)) return null;
-	const { reached, failed } = details as unknown as BroadcastDetails;
-	const missed = failed.length > 0 ? theme.fg("error", `${FAILED_MARK}${failed.join(", ")})`) : "";
-	const where = about.length > 0 ? theme.fg("muted", ` · about ${about.join(", ")}: agents working there get it now, the rest at their next prompt`) : "";
-	return [{ text: `${theme.fg("success", "✓")} ${say(`broadcast to ${reached.join(", ") || "nobody"}`)}${missed}${where}` }];
+	const { reached } = details as unknown as BroadcastDetails;
+	const { theme, say } = paint;
+	const where = about.length > 0 ? theme.fg("muted", " · agents working there get it now, the rest at their next prompt") : "";
+	return [{ text: `${theme.fg("success", "✓")} ${say(`reached ${reached.join(", ") || "nobody"}`)}${where}` }, ...missedRows(details.failed, paint)];
 }
 
 /**
@@ -575,7 +612,7 @@ function statusRows(details: Record<string, unknown>, paint: Paint): Row[] | nul
 	return rows;
 }
 
-/** A claim's result: what it took (✓), what it waits in line for (◷), and what it did not take (⚠). */
+/** A claim's result: what it took (✓), what it waits in line for (◌), and what it did not take (!). */
 function claimRows(details: Record<string, unknown>, paint: Paint): Row[] | null {
 	if (!Array.isArray(details.claimed)) return null;
 	const claim = details as unknown as ClaimDetails;
@@ -592,7 +629,7 @@ function claimRows(details: Record<string, unknown>, paint: Paint): Row[] | null
 	if (lost.length > 0) {
 		rows.push(warned(theme, muted(`${lost.join(", ")}: another agent took ${lost.length === 1 ? "it" : "them"} at the same moment, first. You are first in line, and woken when it frees.`)));
 	}
-	for (const name of claim.queued ?? []) rows.push({ text: `${theme.fg("accent", "◷")} ${paint.say(`queued for ${name}`)}` });
+	for (const name of claim.queued ?? []) rows.push({ text: `${theme.fg("accent", "◌")} ${paint.say(`queued for ${name}`)}` });
 	rows.push(...refusalRows(claim.notClaimed ?? [], paint));
 	return rows;
 }
@@ -611,7 +648,7 @@ const REFUSED: ReadonlyArray<readonly [ClaimRefusal["why"], (patterns: readonly 
 	["negated", (p) => `${p.join(", ")}: a claim cannot exclude paths`],
 ];
 
-/** "⚠ Not claimed: …", a row per kind of reason. */
+/** "! Not claimed: …", a row per kind of reason. */
 function refusalRows(refusals: readonly ClaimRefusal[], { theme, muted }: Paint): Row[] {
 	const of = (...why: ReadonlyArray<ClaimRefusal["why"]>) => refusals.filter((r) => why.includes(r.why));
 	const reasons: string[] = [];

@@ -12,7 +12,7 @@ import { readConfig } from "./config.ts";
 import type { Inbound } from "./inbound.ts";
 import type { Lifecycle } from "./lifecycle.ts";
 import { broadcastText, LOG_SHOWN, renderLog } from "./log.ts";
-import { callsignText } from "./render.ts";
+import { callsignText, unmarked } from "./render.ts";
 import { OFF_TEXT, type Runtime } from "./runtime.ts";
 import { deliveryReport } from "./tool.ts";
 import { textTooLong } from "./transport.ts";
@@ -74,8 +74,8 @@ export function registerCommand(rt: Runtime, life: Lifecycle, inbound: Inbound):
 	async function runCommand(args: string, ctx: ExtensionCommandContext): Promise<void> {
 		rt.ctx = ctx;
 		const [sub = "board", ...rest] = args.trim().split(/\s+/).filter(Boolean);
-		// Every line telecom adds to the transcript starts with its mark, so it reads as telecom's.
-		const say = (text: string, level: Level = "info") => ctx.ui.notify(`📡 ${text}`, level);
+		// Every line telecom adds to the transcript starts with its name, so it reads as telecom's.
+		const say = (text: string, level: Level = "info") => ctx.ui.notify(text.startsWith("telecom") ? text : `telecom: ${text}`, level);
 		const tui = ctx.mode === "tui";
 		if (sub === "help") {
 			if (tui) await showCommands(ctx);
@@ -144,7 +144,7 @@ export function registerCommand(rt: Runtime, life: Lifecycle, inbound: Inbound):
 				const scope = sub === "all" ? "machine" : "project";
 				// The panel is the TUI's; an RPC client gets the board as text, as the model does.
 				if (tui) await showBoard(ctx, scope);
-				else ctx.ui.notify(rt.boardText(scope), "info");
+				else ctx.ui.notify(rt.boardText(scope).split("\n").map(unmarked).join("\n"), "info");
 				return;
 			}
 			case "widget":
@@ -204,7 +204,7 @@ export function registerCommand(rt: Runtime, life: Lifecycle, inbound: Inbound):
 			}
 			case "log": {
 				const all = rt.teamLog();
-				ctx.ui.notify(renderLog(all.slice(-LOG_SHOWN), { self: me.id, total: all.length }), "info");
+				ctx.ui.notify(unmarked(renderLog(all.slice(-LOG_SHOWN), { self: me.id, total: all.length })), "info");
 				return;
 			}
 			case "release": {
@@ -222,7 +222,7 @@ export function registerCommand(rt: Runtime, life: Lifecycle, inbound: Inbound):
 					say(`unknown command "${sub}" — pick one below`, "warning");
 					await showCommands(ctx);
 				} else {
-					ctx.ui.notify(`📡 unknown command "${sub}"\n${helpText()}\n${diagnostics()}`, "warning");
+					ctx.ui.notify(`telecom: unknown command "${sub}"\n${helpText()}\n${diagnostics()}`, "warning");
 				}
 		}
 	}

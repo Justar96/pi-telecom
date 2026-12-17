@@ -94,9 +94,9 @@ try {
 	sessions.push(alpha, bravo, charlie);
 
 	await check("the extension loads in omp: the footer shows the callsign", async () => {
-		await alpha.waitFor(isStatus(/📡 alpha/), 60_000);
-		await bravo.waitFor(isStatus(/📡 bravo/), 60_000);
-		await charlie.waitFor(isStatus(/📡 charlie/), 60_000);
+		await alpha.waitFor(isStatus(/telecom alpha/), 60_000);
+		await bravo.waitFor(isStatus(/telecom bravo/), 60_000);
+		await charlie.waitFor(isStatus(/telecom charlie/), 60_000);
 	});
 
 	await check("omp and pi sessions see each other on the board", async () => {

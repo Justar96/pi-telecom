@@ -66,7 +66,7 @@ TELECOM_OMP=<omp cli> npm run e2e:omp                       # real omp + pi proc
 | `src/callsign.ts` | Callsign selection and collision resolution (imports only types from `transport.ts`). |
 | `src/config.ts` | `PI_TELECOM_*` env vars, read at session start (never at import). |
 | `src/host.ts` | Host detection (`hostOf`: pi vs omp) and host differences (`OMP_TOOL_FIELDS`, `renderContext`). Pure. |
-| `src/render.ts` | Transcript display: message renderers, colours, `Panel`, `proseStyler`. Display only. |
+| `src/render.ts` | Transcript display: message renderers, colours, `Panel`, `tree`, `styleBoard`, `proseStyler`. Display only: bold headers, quieter branches, no emoji on screen (`unmarked`). |
 | `src/view.ts` | Human UI: footer, live widget, `/telecom` TUI panels, command table. RPC gets plain text. |
 | `src/util.ts` | Small helpers (`clip`, `ago`, `fileFingerprint`, `newId`, `setBounded`, `pairKey`). |
 | `test/harness.ts` | Fake `pi` driving real extension instances in one process. |
@@ -87,7 +87,7 @@ parts only as types, except `turns → lifecycle` for `adoptRepo`). Key lower ed
 
 - **Team, lanes, family:** sessions sharing `findRepo` form one team; each checkout is a lane. Views/stale checks/notices are per checkout; claims/edits across lanes are advisory. A file's lane is where it physically lies (`placeOf`). Subagents fold into their parent and are exempt from their lineal family's claims.
 - **Claims & wire caps:** relative claims bind in every checkout the owner works in (`checkoutsOf`); absolute paths into a worktree bind there only (a worktree's own path claims it whole); outside-repo paths bind globally. Relative claims are never silently narrowed. Sessions hold at most `CLAIMS_CAP` claims, locks written first (`wireOrder`); readers keep `CLAIMS_CAP + QUEUED_CAP`.
-- **Identity & tasks:** idle unused sessions publish `provisional: true` and yield their callsign to returning sessions. Session names (`📡 <callsign> · <task>`) never replace human-given names. Tasks persist in `telecom-task` entries; **a task set on purpose (`status`, `/telecom run`) is never replaced by a prompt** (`staleTaskHint` points to it on a later path claim).
+- **Identity & tasks:** idle unused sessions publish `provisional: true` and yield their callsign to returning sessions. Session names (`» <callsign> · <task>`, `📡 …` before 0.11) never replace human-given names. Tasks persist in `telecom-task` entries; **a task set on purpose (`status`, `/telecom run`) is never replaced by a prompt** (`staleTaskHint` points to it on a later path claim).
 - **Wire & loop:** owner-only atomic writes (`temp + rename`) in `presence/`, `inbox/`, `log/`. Liveness uses the process table (unreadable `/proc` falls back to signalling; departures are debounced unless `.left` is written). `tick()` runs every 500 ms (`unref`'d, never throws): check disposed → drain inbox + `afterDrain` → retry failed publish → publish long step → refresh team (every 2nd tick) + `waiting.refresh` → flush notices/log, expire asks, `checkWakes` → heartbeat every 15 s (`releaseExited`, `holdClaims`, expiry, branch, dead sweep).
 - **Delivery (`inject`):**
 
@@ -99,7 +99,7 @@ parts only as types, except `turns → lifecycle` for `adoptRepo`). Key lower ed
   | `later` | broadcasts away from this agent's focus | held for next run | held for next run |
   | deferred | `send` with `interrupt: false` | held to `agent_before_settle` (`continue: true`) | delivered as `wake` |
 
-- **Copies:** `send` takes `cc` (teammates who only need to know): each copy is `passive` and carries `fyi: true`; `to` keeps waking, `interrupt` and `unblocks` apply to `to` only, a name in both stays in `to`, and `ask`/`reply` refuse `cc`.
+- **Copies:** `send` takes `cc` (teammates who only need to know): each copy is `passive` and carries `fyi: true`; `to` keeps waking, `interrupt` and `unblocks` apply to `to` only, a name in both stays in `to`. `ask` takes `cc` too (each copy is an ordinary `fyi` message saying who answers); `reply` refuses it.
 - **Asks:** non-blocking (`async: true`), single-recipient only (several refused with per-agent calls + group `send`). Answers arrive as `wake` replies; timeouts/departures are `passive`.
 - **Locks & waits:** `@name` locks bind across lanes, queue FIFO by `since` (with `queue: false` all-or-none), and are held while busy, while `pid` runs, or while waiting on a working peer (`atWork`); busy agents' path claims are not held. Releasing an unheld lock is a no-op. Declared waits (`waitingFor`) end only on `unblocks`, lock handoff, departure, or `[]` — never by guess — and do not wake/stall while a peer's `pid` job still runs (`hasLiveJob`).
 - **Briefs, board & log:** full brief once (and after compaction/rename), then deltas; large teams focus-filter; teammate claims in one folder group as `a/b/{x.ts,y.ts}` (own block stays raw for `release`). Team log records public lifecycle events only, never private messages/asks.

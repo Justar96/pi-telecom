@@ -56,6 +56,14 @@ function sessionFiles() {
 
 const textOf = (message) => (message?.content ?? []).map((p) => p.text ?? "").join("\n");
 const at = (entry) => Date.parse(entry.timestamp);
+/**
+ * A tool call's arguments as telecom read them. A model sometimes writes `paths` as one string, which
+ * the host makes a list of one before telecom runs; the session file keeps what the model wrote.
+ */
+function argsOf(part) {
+	const args = part.arguments ?? {};
+	return typeof args.paths === "string" ? { ...args, paths: [args.paths] } : args;
+}
 const isLock = (p) => String(p).trim().startsWith("@");
 const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 const pct = (n, of) => (of ? `${Math.round((100 * n) / of)}%` : "–");
@@ -68,7 +76,7 @@ function callsAfter(entries, i, max, withinMs = Number.POSITIVE_INFINITY) {
 		if (!message) continue;
 		if (message.role === "user" || at(entries[j]) - at(entries[i]) > withinMs) break;
 		if (message.role !== "assistant") continue;
-		for (const part of message.content ?? []) if (part.type === "toolCall") calls.push({ name: part.name, args: part.arguments ?? {}, dt: at(entries[j]) - at(entries[i]) });
+		for (const part of message.content ?? []) if (part.type === "toolCall") calls.push({ name: part.name, args: argsOf(part), dt: at(entries[j]) - at(entries[i]) });
 	}
 	return calls;
 }
@@ -249,7 +257,7 @@ function callKind(part) {
 }
 
 /** The arguments of every telecom call in a tool call: its own, or those its script writes out. */
-const telecomArgs = (part) => (part.name === "telecom" ? [part.arguments ?? {}] : scriptCalls(part).filter(Boolean));
+const telecomArgs = (part) => (part.name === "telecom" ? [argsOf(part)] : scriptCalls(part).filter(Boolean));
 
 // ---------------------------------------------------------------- runs
 
@@ -434,7 +442,7 @@ function auditWaits(entries, results) {
 					}
 					continue;
 				}
-				const args = part.arguments ?? {};
+				const args = argsOf(part);
 				const result = results.get(part.id);
 				const refused = result?.isError === true;
 				if (args.action === "status" && Array.isArray(args.waitingFor)) {
@@ -638,7 +646,7 @@ for (const file of sessionFiles()) {
 	const calls = new Map();
 	for (const e of entries) {
 		if (e.message?.role !== "assistant") continue;
-		for (const part of e.message.content ?? []) if (part.type === "toolCall" && part.name === "telecom") calls.set(part.id, part.arguments ?? {});
+		for (const part of e.message.content ?? []) if (part.type === "toolCall" && part.name === "telecom") calls.set(part.id, argsOf(part));
 	}
 	if (calls.size === 0) continue;
 	sum.sessions++;

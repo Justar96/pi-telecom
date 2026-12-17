@@ -320,7 +320,7 @@ test("/telecom log: the human reads the same log", async () => {
 	for (const s of [a, b]) await s.prompt("go");
 	await b.command("broadcast freeze merges until the release is out");
 	await eventually(async () => assert.match((await a.command("log")).join("\n"), /bravo broadcast from its human: freeze merges until the release is out/));
-	assert.match((await a.command("log")).join("\n"), /^📡 Team log: 3 entries, oldest first\.\n.*alpha \(you\) joined/);
+	assert.match((await a.command("log")).join("\n"), /^Team log: 3 entries, oldest first\.\n.*alpha \(you\) joined/);
 	const completions = a.commands.get("telecom")?.getArgumentCompletions?.("lo")?.map((c) => c.value) ?? [];
 	assert.deepEqual(completions, ["log"]);
 });

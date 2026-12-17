@@ -315,7 +315,7 @@ test("claims are kept past the TTL while the owner waits on a live teammate, and
 	assert.equal(published(a)?.blockedOn, undefined);
 	await eventually(() => assert.equal(published(a)?.claims.length, 0), 5_000);
 	const notice = a.sentOf("telecom-claim").find((m) => /2 claims expired/.test(m.content));
-	assert.match(notice?.content ?? "", /No activity inside it for [\d.]+ minutes/);
+	assert.match(notice?.content ?? "", /No edits inside it for [\d.]+ minutes/);
 	assert.match(notice?.content ?? "", /@cargo was not claimed again within [\d.]+ minutes while you were idle/);
 	assert.match(notice?.content ?? "", /Expired: src\/auth\/\*\*\./);
 });

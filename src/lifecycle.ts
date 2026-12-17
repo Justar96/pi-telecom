@@ -209,7 +209,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 		if (mustYield(me, peers)) {
 			const old = me.callsign;
 			yieldCallsign(me, peers);
-			rt.notifyUser(`📡 callsign ${old} was taken; you are now ${me.callsign}`);
+			rt.notifyUser(`telecom: callsign ${old} was taken; you are now ${me.callsign}`);
 		}
 		const mates = rt.team(present);
 		const ids = new Map(mates.map((p) => [p.id, { role: p.role, callsign: p.callsign }]));
@@ -226,7 +226,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			const parts: string[] = [];
 			if (left.length) parts.push(`${left.join(", ")} left`);
 			if (news.length) parts.push(`${news.map((p) => p.callsign).join(", ")} joined`);
-			if (parts.length) rt.notifyUser(`📡 ${parts.join("; ")}`);
+			if (parts.length) rt.notifyUser(`telecom: ${parts.join("; ")}`);
 			// Not held for the startup ticks: a model briefed already compares with its brief.
 			tellTeamNews(me, present);
 		}
@@ -415,7 +415,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 		// progress or by claiming it again, and a lock matches no path, so it is never "unused".
 		const minutes = rt.claimTtlMinutes();
 		const why = [
-			paths.length > 0 ? `No activity inside ${paths.length === 1 ? "it" : "them"} for ${minutes} minutes, so peers may work there now.` : "",
+			paths.length > 0 ? `No edits inside ${paths.length === 1 ? "it" : "them"} for ${minutes} minutes, so peers may work there now.` : "",
 			locks.length > 0
 				? `${locks.join(", ")} ${locks.length === 1 ? "was" : "were"} not claimed again within ${minutes} minutes while you were idle, so the next in line may take ${locks.length === 1 ? "it" : "them"} now.`
 				: "",
@@ -486,7 +486,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 		rt.flushLater();
 		rt.unavailable = reason;
 		rt.showOff("session open elsewhere");
-		rt.notifyUser(`📡 telecom: ${reason}`, "warning");
+		rt.notifyUser(`telecom: ${reason}`, "warning");
 	}
 
 	function stop(keepLine = false): void {
@@ -689,7 +689,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			rt.resetTeam(rt.peers);
 			teamIds = new Map(rt.team(rt.present).map((p) => [p.id, { role: p.role, callsign: p.callsign }]));
 			// Its human resumed "alpha" and the footer says another word: say why, once.
-			if (!handoff && me.formerly) rt.notifyUser(`📡 this session was ${me.formerly}; a session at work holds that callsign now, so it is ${me.callsign}`);
+			if (!handoff && me.formerly) rt.notifyUser(`telecom: this session was ${me.formerly}; a session at work holds that callsign now, so it is ${me.callsign}`);
 			tickCount = 0;
 			lastBeat = Date.now();
 			timer ??= setInterval(tick, rt.cfg.tickMs);

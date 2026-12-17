@@ -121,7 +121,7 @@ try {
 	// its next tick. Let that settle, then read the latest footer of each.
 	await new Promise((r) => setTimeout(r, 1_500));
 	const callsignOf = (agent) =>
-		agent.records.filter(isStatus(/📡/)).at(-1).statusText.match(/📡 (\w+)/)[1];
+		agent.records.filter(isStatus(/telecom/)).at(-1).statusText.match(/telecom (\w+)/)[1];
 	const csA = callsignOf(a);
 	const csB = callsignOf(b);
 	check("the two agents settled on distinct callsigns", csA !== csB, `${csA} / ${csB}`);

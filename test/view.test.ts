@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 import { afterEach, test } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { findProjectRoot, findRepo } from "../src/project.ts";
-import { agentColor, MESSAGE_TYPES, paintCallsigns, PLAIN, proseStyler, registerRenderers, styleBoard } from "../src/render.ts";
+import { agentColor, HangingText, MESSAGE_TYPES, oneRow, paintCallsigns, PLAIN, proseStyler, registerRenderers, styleBoard } from "../src/render.ts";
 import { TOOL_SPEC } from "../src/tool.ts";
 import { escapeRegExp } from "../src/util.ts";
 import { COMMANDS, helpText, statusText, widgetLines } from "../src/view.ts";
@@ -59,7 +59,7 @@ test("render: a peer's message keeps the model's instructions quiet and fits its
 	const text = render(tagged).render(400).join("\n");
 	assert.doesNotMatch(text, /Reply with telecom/, "folded, the instruction for the model is left out");
 	assert.match(render(tagged, true).render(400).join("\n"), /<dim>Reply with telecom/, "expanded, it is there, dimmed");
-	assert.match(render(plain).render(200)[0] ?? "", /📡 bravo → you · ask · they wait/, "the header reads as a route");
+	assert.match(render(plain).render(200)[0] ?? "", /^▎ bravo → you · ask · they wait/, "the header reads as a route");
 	assert.equal(render(plain).render(200).length, 2, "no blank rows: the header and the question");
 	assert.match(text, /<text>Is the new login\(\) final\?<\/text>/, "the question reads as text");
 	assert.match(text, new RegExp(`<${agentColor("bravo")}>▎`), "the edge is the sender's colour");
@@ -155,20 +155,120 @@ test("render: the board shows a dot per state and marks this agent", () => {
 		"",
 		"• alpha [idle] on main — you  id 0000a",
 	].join("\n");
-	const out = styleBoard(tagged as any, board, ["alpha", "bravo", "charlie"], { title: true });
+	const out = new HangingText(styleBoard(tagged as any, board, ["alpha", "bravo", "charlie"], { title: true })).render(400).join("\n");
 	assert.match(out, /<success>●<\/success> \*<[a-zA-Z]+>bravo</);
 	assert.match(out, /<warning>◌<\/warning> \*<[a-zA-Z]+>charlie</);
-	assert.match(out, /<accent> · you<\/accent>/);
-	assert.match(out, /<dim>task:<\/dim>/);
-	assert.doesNotMatch(out, /📡/, "the title drops the mark the panel already shows");
+	assert.match(out, /\*<accent> \(you\)<\/accent>\*/);
+	assert.match(out, /<dim>│ <\/dim><dim>task {4}<\/dim> {2}<muted>tests<\/muted>/, "what hangs from an agent is quieter than its line");
+	assert.doesNotMatch(out, /📡/, "no emoji on screen");
+});
+
+test("render: the board is a tree — this agent first, subagents under their parent, waits and locks set apart", () => {
+	const board = [
+		"📡 You are alpha. 3 other agents live in /work/p:",
+		"• bravo [busy · bash 4m] on fix/upload  in worktree /wt/upload  id 0000b",
+		"    task: the upload test (2m ago)",
+		"    claims: test/**, src/upload/{a.ts,b.ts} — retry work that takes a while to explain in full",
+		"• bravo-1 (subagent of bravo) [busy]  id 000b1",
+		"    task: run the suite (1m ago)",
+		"• alpha-1 (your subagent) [idle]  id 000a1",
+		"• delta [idle 12m] on main  id 0000d",
+		"    waiting for: bravo",
+		"    queued for: @docker",
+		"",
+		"• alpha [busy] on main — you  id 0000a",
+		"    task: login (just now)",
+		"",
+		"Locks:",
+		"  @docker — bravo; queue: delta",
+		"",
+		"⚠ Wait cycle: alpha → bravo → alpha — each declared it waits for the next.",
+		"",
+		'Unanswered asks (a peer counts on your answer — reply with action "reply"):',
+		"  ask-1 from bravo: is it final?",
+	].join("\n");
+	const callsigns = ["alpha", "bravo", "delta", "bravo-1", "alpha-1"];
+	const rows = new HangingText(styleBoard(PLAIN, board, callsigns, { title: true })).render(60);
+	assert.deepEqual(rows, [
+		"You are alpha. 3 other agents live in /work/p:",
+		"● alpha (you)  busy · main  id 0000a",
+		"│ task      login (just now)",
+		"└─ ○ alpha-1  idle  id 000a1",
+		"● bravo  busy · bash 4m · fix/upload · worktree /wt/upload",
+		"│   id 0000b",
+		"│ task      the upload test (2m ago)",
+		"│ claims    test/**, src/upload/{a.ts,b.ts} — retry work",
+		"│           that takes a while to explain in full",
+		"└─ ● bravo-1  busy  id 000b1",
+		"   │ task      run the suite (1m ago)",
+		"○ delta  idle 12m · main  id 0000d",
+		"│ waits on  bravo",
+		"│ queued    @docker",
+		"Locks",
+		"  @docker   bravo · queue: delta",
+		"! Wait cycle: alpha → bravo → alpha — each declared it waits",
+		"  for the next.",
+		'Unanswered asks (a peer counts on your answer — reply with',
+		'action "reply")',
+		"  ? bravo  is it final?  ask-1",
+	]);
+	// A subagent is quieter than its parent: no weight, and its text dim.
+	const out = new HangingText(styleBoard(tagged as any, board, callsigns, { title: true })).render(500).join("\n");
+	const c = agentColor("bravo");
+	assert.match(out, new RegExp(`\\*<${c}>bravo</${c}>\\*  \\*<success>busy`));
+	assert.match(out, new RegExp(`[^*]<${c}>bravo-1</${c}>  <dim>busy</dim>`));
+	assert.match(out, /<dim>run the suite<\/dim>/);
+	assert.match(out, /<warning>waits on<\/warning>/);
+});
+
+test("render: a call's header is bold and colours each recipient; paths a model wrote as a string still draw", async () => {
+	const a = await session(makeProject("p-view-header"));
+	const tool = a.tools.get("telecom") as any;
+	const call = (args: object) => tool.renderCall(args, tagged, { args, expanded: false, isPartial: true }).render(300).join("\n");
+	const sent = call({ action: "send", to: "bravo, charlie", cc: "delta", message: "login is async" });
+	for (const name of ["bravo", "charlie", "delta"]) assert.ok(sent.includes(`*<${agentColor(name)}>${name}</${agentColor(name)}>*`), `${name}: ${sent}`);
+	assert.match(sent, /[^*]<text>login is async/, "the message is not the header");
+	assert.match(call({ action: "claim", paths: "src/x.ts" }), /\*<text>src\/x\.ts<\/text>\*/);
+});
+
+test("render: an update's lines are grouped by agent, and a line of no known form stays", () => {
+	const update = [
+		"• alpha is now on: make login() async",
+		"• alpha claimed src/auth/**",
+		"• delta is waiting for alpha",
+		"• bravo left (its claims src/x.ts are free)",
+		"Something a later telecom says.",
+	].join("\n");
+	assert.deepEqual(new HangingText(styleBoard(PLAIN, update, ["alpha", "bravo", "delta"])).render(80), [
+		"├─ alpha  task      make login() async",
+		"│         claimed   src/auth/**",
+		"├─ delta  waits on  alpha",
+		"└─ bravo  left (its claims src/x.ts are free)",
+		"Something a later telecom says.",
+	]);
+});
+
+test("render: a folded message is cut by screen rows, and a cut row keeps the panel's background", () => {
+	const renderers = new Map<string, any>();
+	registerRenderers({ registerMessageRenderer: (type: string, fn: unknown) => renderers.set(type, fn) } as any);
+	// One paragraph: a single line of text that fills a screen.
+	const content = `**📡 Message from bravo**\n\n${"word ".repeat(400)}`;
+	const draw = (expanded: boolean, text = content) => renderers.get(MESSAGE_TYPES.message)({ content: text, details: { fromCallsign: "bravo" } }, { expanded, outputPad: 1 }, plain).render(80) as string[];
+	assert.equal(draw(false).length, 10);
+	assert.match(draw(false).at(-1) ?? "", /… \d+ more lines · expand to read/);
+	assert.ok(draw(true).length > 20, "expanded, all of it");
+	assert.doesNotMatch(draw(false, "**📡 alpha released src/****\n\n**📡 bravo left**").join("\n"), /📡|\*\*📡/, "no emoji, whatever the line");
+	const cut = oneRow("\x1b[1mbold text that does not fit\x1b[22m", 10);
+	assert.doesNotMatch(cut, /\x1b\[0?m/, "a full reset would end the background behind it");
+	assert.equal(visibleWidth(cut) <= 10, true);
 });
 
 test("view: the footer keeps its words, with or without colour", () => {
 	assert.equal(
 		statusText({ callsign: "alpha", peers: 2, busy: 1, subagents: 1, claims: 1, asks: 1 }, PLAIN),
-		"📡 alpha · 2 peers (1 busy) + 1 subagent · 1 claim · 1 ask waiting",
+		"telecom alpha · 2 peers (1 busy) + 1 subagent · 1 claim · 1 ask waiting",
 	);
-	assert.equal(statusText({ callsign: "alpha", peers: 0, busy: 0, subagents: 0, claims: 0, asks: 0 }, PLAIN), "📡 alpha · solo");
+	assert.equal(statusText({ callsign: "alpha", peers: 0, busy: 0, subagents: 0, claims: 0, asks: 0 }, PLAIN), "telecom alpha · solo");
 });
 
 test("view: the widget lists this agent first, subagents under their parent, and fits its width", () => {
@@ -180,13 +280,24 @@ test("view: the widget lists this agent first, subagents under their parent, and
 	const asks = [{ id: "ask-1", fromCallsign: "bravo", text: "is login() final?" }];
 	const lines = widgetLines({ self, peers: [self, bravo, child, lane, ...crowd], asks, now }, PLAIN, 64);
 	for (const line of lines) assert.ok(visibleWidth(line) <= 64, `fits: ${line}`);
-	assert.match(lines[0] ?? "", /📡 telecom/);
-	assert.match(lines[1] ?? "", /alpha .*you · claims src\/auth\/\*\*/);
+	assert.match(lines[0] ?? "", /^── telecom ─+ 13 other agents · 2 busy/);
+	assert.match(lines[1] ?? "", /alpha .*you/);
 	const bravoRow = lines.findIndex((l) => /● bravo /.test(l));
-	assert.match(lines[bravoRow + 1] ?? "", /└ bravo-1/);
+	assert.match(lines[bravoRow + 1] ?? "", /● └ bravo-1/);
 	assert.ok(lines.some((l) => /charlie .*in p-docs/.test(l)), "another checkout is named by its directory");
 	assert.ok(lines.some((l) => /… \d+ more · \/telecom shows everyone/.test(l)));
 	assert.ok(lines.some((l) => /\? bravo asks {2}is login\(\) final\?/.test(l)));
+});
+
+test("view: on a narrow row the task keeps its room, a wait is never dropped, and a long claim shows its end", () => {
+	const self = presence("a", "alpha", { task: "lead" });
+	const long = { pattern: "/srv/data/projects/shop/worktrees/upload/test/integration/**", since: now, expiresAt: now + 60_000 };
+	const bravo = presence("b", "bravo", { task: "the upload test and its retry path", claims: [long] });
+	const charlie = presence("c", "charlie", { task: "release notes; needs a verdict first", blockedOn: ["b"], claims: [long] });
+	const row = (width: number, who: string) => widgetLines({ self, peers: [self, bravo, charlie], asks: [], now }, PLAIN, width).find((l) => l.includes(` ${who} `)) ?? "";
+	assert.match(row(100, "bravo"), /the upload test and its retry path.*holds …\/upload\/test\/integration\/\*\*$/);
+	assert.match(row(60, "bravo"), /the upload test and its retry path/);
+	assert.match(row(60, "charlie"), /waits on bravo$/);
 });
 
 test("view: the widget names the worktree a peer works in, not the checkout it started in", () => {
@@ -219,7 +330,7 @@ test("render: a claim result shows the paths it left out under what it claimed",
 	const rendered = (TOOL_SPEC as any).renderResult({ content: [{ type: "text", text }], details }, { expanded: true, isPartial: false }, PLAIN_THEME, { args: { action: "claim" } });
 	const out = rendered.render(160).join("\n");
 	assert.match(out, /✓ claimed src\/x\.ts/);
-	assert.match(out, /⚠ Not claimed: \/work\/\*\* overlaps a checkout of this repository/);
+	assert.match(out, /! Not claimed: \/work\/\*\* overlaps a checkout of this repository/);
 });
 
 test("render: the short claim, lock, queue and status results show what happened in a row each", () => {
@@ -227,8 +338,8 @@ test("render: the short claim, lock, queue and status results show what happened
 		(TOOL_SPEC as any)
 			.renderResult({ content: [{ type: "text", text }], details: { ok: true, ...details } }, { expanded: false, isPartial: false }, PLAIN_THEME, { args: { action } })
 			.render(160)
-			// Without the panel's edge.
-			.map((l: string) => l.replace(/^▎ ?/, "").trimEnd())
+			// Without the panel's edge and the branches.
+			.map((l: string) => l.replace(/^▎ ?(?:[├└]─ )?/, "").trimEnd())
 			.join("\n")
 			.trim();
 	// What a claim covers comes from its facts (`details`), never from the text: a reason, a full
@@ -240,13 +351,13 @@ test("render: the short claim, lock, queue and status results show what happened
 	assert.equal(show("claim", "claimed @cargo — build: yours until you release it.", { claims: ["@cargo"], claimed: [], taken: ["@cargo"] }), "✓ claimed @cargo");
 	assert.equal(show("claim", "renewed @cargo: yours while process 4242 runs.", { claims: ["@cargo"], claimed: [], renewed: ["@cargo"] }), "✓ renewed @cargo");
 	const queued = { claims: [], claimed: [], queued: ["@cargo"] };
-	assert.equal(show("claim", "queued for @cargo, held by bravo since 2m ago (busy) — build. Not yours yet. You are woken when it is.", queued), "◷ queued for @cargo");
-	assert.equal(show("claim", "queued for @cargo, free, but bravo is first in line for it and takes it now; ahead of you: bravo. Not yours yet. You are woken when it is.", queued), "◷ queued for @cargo");
+	assert.equal(show("claim", "queued for @cargo, held by bravo since 2m ago (busy) — build. Not yours yet. You are woken when it is.", queued), "◌ queued for @cargo");
+	assert.equal(show("claim", "queued for @cargo, free, but bravo is first in line for it and takes it now; ahead of you: bravo. Not yours yet. You are woken when it is.", queued), "◌ queued for @cargo");
 	assert.equal(show("status", "status set", { task: "set" }), "✓ status set");
 	assert.equal(show("status", "status set · waiting for bravo", { task: "set", waitingFor: ["bravo"], waits: "declared" }), "✓ status set · waiting for bravo");
 	assert.equal(show("status", "task unchanged · no longer waiting for anyone", { task: "unchanged", waits: "cleared" }), "✓ task unchanged · no longer waiting for anyone");
 	assert.equal(show("status", `status set — peers see: ${"x ".repeat(40)}…`, { task: "set" }), "✓ status set");
-	assert.match(show("status", "status set\nbravo waits for you.", { task: "set", waiters: ["bravo"] }), /^✓ status set\n\s*⚠ bravo waits for you\.$/);
+	assert.match(show("status", "status set\nbravo waits for you.", { task: "set", waiters: ["bravo"] }), /^✓ status set\n\s*! bravo waits for you\.$/);
 });
 
 test("render: a result is drawn from its facts, whatever its text says; one saved by an older telecom shows its text plainly", async () => {
@@ -260,7 +371,7 @@ test("render: a result is drawn from its facts, whatever its text says; one save
 		(TOOL_SPEC as any)
 			.renderResult({ content: [{ type: "text", text }], details: res.details, isError: res.isError }, { expanded, isPartial: false }, PLAIN_THEME, { args })
 			.render(400)
-			.map((l: string) => l.replace(/^▎ ?/, "").trimEnd())
+			.map((l: string) => l.replace(/^▎ ?(?:[├└]─ | {3})?/, "").trimEnd())
 			.filter(Boolean)
 			.join("\n");
 	const calls: Array<{ args: Record<string, unknown>; res: Result }> = [];
@@ -272,15 +383,15 @@ test("render: a result is drawn from its facts, whatever its text says; one save
 	};
 	// Paths: one taken; one a teammate's claim holds back, the other taken.
 	assert.equal(await call(a, { action: "claim", paths: ["src/x.ts"], message: "parser" }), "✓ claimed src/x.ts");
-	assert.equal(await call(b, { action: "claim", paths: ["src/x.ts", "src/y.ts"] }), '✓ claimed src/y.ts\n⚠ Not claimed: "src/x.ts" overlaps alpha\'s claim "src/x.ts" (parser).');
+	assert.equal(await call(b, { action: "claim", paths: ["src/x.ts", "src/y.ts"] }), '✓ claimed src/y.ts\n! Not claimed: "src/x.ts" overlaps alpha\'s claim "src/x.ts" (parser).');
 	// Locks: taken, then waited for in line.
 	assert.equal(await call(b, { action: "claim", paths: ["@cargo"] }), "✓ claimed @cargo");
-	assert.equal(await call(a, { action: "claim", paths: ["@cargo", "@bad name"] }), '◷ queued for @cargo\n⚠ Not claimed: "@bad name" is not a lock name.');
+	assert.equal(await call(a, { action: "claim", paths: ["@cargo", "@bad name"] }), '◌ queued for @cargo\n! Not claimed: "@bad name" is not a lock name.');
 	// Status, messages and release.
 	assert.equal(await call(a, { action: "status", message: "parser, then the api", waitingFor: ["bravo"] }), "✓ status set · waiting for bravo");
-	assert.match(await call(a, { action: "send", to: "bravo", message: "x.ts is yours after lunch", interrupt: false }), /^✓ sent to bravo · (idle|busy)[^\n]*$/);
-	assert.match(await call(a, { action: "ask", to: "bravo", message: "is y.ts final?" }), /^✓ asked bravo \(.+\) · ask-[^\n]*$/);
-	assert.equal(await call(a, { action: "broadcast", message: "rebasing", paths: ["src"] }), "✓ broadcast to bravo · about src: agents working there get it now, the rest at their next prompt");
+	assert.match(await call(a, { action: "send", to: "bravo", message: "x.ts is yours after lunch", interrupt: false }), /^✓ bravo · (idle|busy)[^\n]*$/);
+	assert.match(await call(a, { action: "ask", to: "bravo", message: "is y.ts final?" }), /^✓ bravo · .+ · ask-[^\n]*$/);
+	assert.equal(await call(a, { action: "broadcast", message: "rebasing", paths: ["src"] }), "✓ reached bravo · agents working there get it now, the rest at their next prompt");
 	assert.match(await call(a, { action: "release", paths: ["src/x.ts"] }), /^✓ released src\/x\.ts( · told bravo, who had been waiting)?$/);
 	// Expanded, the text the model read follows, word for word.
 	const [first] = calls;
@@ -324,17 +435,17 @@ test("/telecom widget gives an RPC client plain rows, and /telecom off shows in 
 	a.ctx.ui.setWidget = (_key: string, content: unknown) => {
 		widget = content;
 	};
-	assert.match((await a.command("widget")).join("\n"), /📡 live team widget on/);
+	assert.match((await a.command("widget")).join("\n"), /telecom: live team widget on/);
 	await eventually(() => {
 		assert.ok(Array.isArray(widget), "string rows, not a component, outside the TUI");
-		assert.match((widget as string[]).join("\n"), /📡 telecom[\s\S]*alpha[\s\S]*bravo/);
+		assert.match((widget as string[]).join("\n"), /telecom[\s\S]*alpha[\s\S]*bravo/);
 	});
 	assert.match((await a.command("widget")).join("\n"), /off/);
 	assert.equal(widget, undefined);
 	await a.command("off");
-	assert.equal(a.status, "📡 off");
+	assert.equal(a.status, "telecom off");
 	await a.command("on");
-	assert.match(a.status ?? "", /^📡 alpha · 1 peer/);
+	assert.match(a.status ?? "", /^telecom alpha · 1 peer/);
 	assert.match((await a.command("nope")).join("\n"), /unknown command "nope"[\s\S]*\/telecom run <prompt>/);
 });
 
@@ -378,7 +489,7 @@ test("/telecom in the TUI: a live board panel; tab switches to the machine, w th
 	await eventually(() => assert.ok(ui.shown.component, "the panel opened"));
 	const panel = ui.shown.component;
 	const text = () => panel.render(90).join("\n");
-	assert.match(text(), /📡 Telecom/);
+	assert.match(text(), /Telecom/);
 	assert.match(text(), /You are alpha\. 1 other agent live/);
 	assert.match(text(), /● bravo|○ bravo/);
 	assert.match(text(), /tab switch view · w widget · esc close/);
@@ -390,7 +501,7 @@ test("/telecom in the TUI: a live board panel; tab switches to the machine, w th
 	assert.match(text(), /live on this machine/);
 	panel.handleInput("w");
 	assert.match(text(), /widget on/);
-	assert.match(ui.widget()?.render(80).join("\n") ?? "", /📡 telecom[\s\S]*charlie/);
+	assert.match(ui.widget()?.render(80).join("\n") ?? "", /telecom[\s\S]*charlie/);
 	panel.handleInput("\x1b");
 	await command;
 	assert.equal(a.notified.length, notified, "the board went to the panel, not to a notification");
@@ -402,7 +513,7 @@ test("/telecom help in the TUI: enter runs a command, or opens one with argument
 	const ui = asTui(a);
 	const command = a.command("help");
 	await eventually(() => assert.ok(ui.shown.component));
-	assert.match(ui.shown.component.render(100).join("\n"), /📡 Telecom commands[\s\S]*run <prompt>[\s\S]*start work/);
+	assert.match(ui.shown.component.render(100).join("\n"), /Telecom commands[\s\S]*run <prompt>[\s\S]*start work/);
 	ui.shown.component.handleInput("\x1b[B");
 	ui.shown.component.handleInput("\x1b[B");
 	ui.shown.component.handleInput("\r");
