@@ -6,6 +6,37 @@ All notable changes to `@justar_96/pi-telecom`. The format follows
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-17
+
+### Added
+
+- **`ask` takes `cc`.** A question to one agent can copy the teammates who should know of it. A copy
+  says who answers, never wakes anyone, and the answer comes to the asker alone. Agents wrote this in
+  every long session, were refused, and wrote the question out again.
+- The live widget shows whom each agent waits on, and how many agents are busy.
+
+### Changed
+
+- **A cleaner look, drawn as a tree.** What came of a call hangs from it on branches, one per
+  recipient, claim or reason. On the board this agent comes first, each agent's task, waits and claims
+  line up under it, and subagents hang from their parent. A team update is grouped by agent. Headers
+  are bold and what hangs from them is dimmer.
+- No emoji on screen: panels, the widget and the footer say `telecom` in words, and a session telecom
+  names is `» alpha · <task>`. Sessions named by an older version are still renamed. The text the
+  model reads keeps its marks.
+- Long text folds by screen rows, not by lines: one long paragraph no longer fills the screen.
+- Paths under the home folder show as `~`, and the widget shows the end of a long claim, so it no
+  longer pushes the task out of its row.
+
+### Fixed
+
+- A row cut with `…` lost the panel's background from there to the edge.
+- A path claim's expiry notice says there were no *edits* inside it, which is what is measured. It said
+  "no activity" to agents that had been running commands there.
+- `npm run audit` no longer stops on a call whose `paths` was written as one string.
+- `npm run e2e:cache` reads Google's requests. It found no messages in them and passed without
+  comparing anything; a request it cannot read now fails the check.
+
 ## [0.10.1] - 2026-12-15
 
 ### Fixed
@@ -747,7 +778,8 @@ First release.
   presence repairs itself.
 - Prompt cache unaffected: 84.4 % hit rate with and without telecom on Claude Sonnet 5.5.
 
-[Unreleased]: https://github.com/Justar96/pi-telecom/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/Justar96/pi-telecom/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/Justar96/pi-telecom/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/Justar96/pi-telecom/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/Justar96/pi-telecom/compare/v0.9.4...v0.10.0
 [0.9.4]: https://github.com/Justar96/pi-telecom/compare/v0.9.3...v0.9.4
