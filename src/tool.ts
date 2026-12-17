@@ -9,7 +9,6 @@
  */
 import { type JsonValue, StringEnum } from "@earendil-works/pi-ai";
 import type { Theme, ThemeColor, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { Component } from "@earendil-works/pi-tui";
 import { type Static, Type } from "typebox";
 import { CALLSIGN_PATTERN } from "./callsign.ts";
 import { MAX_ASK_TIMEOUT_MS } from "./config.ts";
@@ -21,6 +20,7 @@ import {
 	dimCalls,
 	childText,
 	foldedText,
+	HEADER_COLOR,
 	headText,
 	type Line,
 	paintCallsigns,
@@ -31,6 +31,7 @@ import {
 	tilde,
 	tree,
 } from "./render.ts";
+import type { Component } from "./term.ts";
 import { clip } from "./util.ts";
 
 const TOOL_NAME = "telecom";
@@ -300,28 +301,30 @@ export const TOOL_SPEC = {
 	// with one edge (`render.ts`, `Panel`), and what came of the call hangs from it on branches. omp ignores this and draws its own card (`framed`).
 	renderShell: "self",
 
-	renderCall(args, theme, last) {
+	// `teammates`: callsigns to colour wherever a message mentions them (`actions.ts` knows them).
+	renderCall(args, theme, last, teammates: readonly string[] = []) {
 		// omp passes its options (with `expanded`) where pi passes the theme, and the theme last.
 		const context = renderContext<ToolParams>(last, theme as unknown as { expanded?: unknown });
 		const header = callHeader(args, theme, context.expanded === true);
 		const message = args.message?.trim() ?? "";
+		const names = [...mentioned(args), ...teammates];
 		// A claim's message is its reason. What goes to a peer is Markdown, drawn as the peer's
 		// transcript draws it; a status is a plain line.
-		const prose = PROSE_ACTIONS.has(args.action ?? "") ? proseStyler(theme, mentioned(args)) : null;
+		const prose = PROSE_ACTIONS.has(args.action ?? "") ? proseStyler(theme, names) : null;
 		const paint = (t: string) =>
-			args.action === "claim" ? theme.fg("muted", t) : prose ? t.split("\n").map(prose).join("\n") : paintCallsigns(theme, t, mentioned(args));
+			args.action === "claim" ? paintCallsigns(theme, t, names, (x) => theme.fg("muted", x)) : prose ? t.split("\n").map(prose).join("\n") : paintCallsigns(theme, t, names);
 		// Folded: the header and the start of the message share one row. Expanded: all of it.
 		const text = !message
 			? header
 			: context.expanded
 				? `${header}\n${paint(message)}`
 				: `${header}${theme.fg("muted", "  ")}${paint(clip(message.replace(/\s+/g, " "), CALL_PREVIEW_CHARS))}`;
-		return framed(context, theme, text, edgeColor(args, context.isError), context.expanded ? {} : { clipped: new Set([0]) });
+		return framed(context, theme, text, edgeColor(args, context.isError, theme), context.expanded ? {} : { clipped: new Set([0]) });
 	},
 
 	// Folded: what happened, a branch for each thing (a board or a log: as it is, up to its fold);
 	// the guidance written for the model shows once expanded, as the last branch.
-	renderResult(result, options, theme, last) {
+	renderResult(result, options, theme, last, teammates: readonly string[] = []) {
 		const { expanded, isPartial } = options;
 		const context = renderContext<ToolParams>(last, options);
 		const text = result.content
@@ -330,8 +333,8 @@ export const TOOL_SPEC = {
 			.trim();
 		const details = (result.details ?? {}) as Record<string, unknown>;
 		const failed = context.isError || details.ok === false;
-		const names = [...mentioned(context.args), ...detailCallsigns(details)];
-		const edge = edgeColor(context.args, failed);
+		const names = [...mentioned(context.args), ...detailCallsigns(details), ...teammates];
+		const edge = edgeColor(context.args, failed, theme);
 		if (isPartial) {
 			return framed(context, theme, tree(theme, [[paintCallsigns(theme, `◌ ${text || "working…"}`, names, (t) => theme.fg("muted", t))]]), edge);
 		}
@@ -390,10 +393,10 @@ function detailCallsigns(details: Record<string, unknown>): string[] {
 }
 
 /** The panel's edge: the addressee's colour, so a conversation keeps one colour; red on failure. */
-function edgeColor(args: Partial<ToolParams> | undefined, failed: boolean): ThemeColor {
+function edgeColor(args: Partial<ToolParams> | undefined, failed: boolean, theme: Theme): ThemeColor {
 	if (failed) return "error";
 	const to = targetCallsign(args);
-	return to ? agentColor(to) : "accent";
+	return to ? agentColor(to, theme) : HEADER_COLOR;
 }
 
 /** Actions whose `message` another agent reads. */
@@ -413,7 +416,7 @@ function callHeader(args: Partial<ToolParams>, theme: Theme, expanded = false): 
 	// As the model wrote them, before pi checks them against the schema: one path may be a bare string.
 	const paths = [args.paths ?? []].flat().filter((p) => typeof p === "string" && p.trim());
 	const pathList = headText(theme, tilde(paths.join(", ")));
-	let head = theme.bold(theme.fg("toolTitle", action));
+	let head = theme.bold(theme.fg(HEADER_COLOR, action));
 	const to = args.to?.trim();
 	const callsign = targetCallsign(args);
 	const who = callsign ? callsignText(theme, callsign) : to ? headText(theme, to, namesIn(to), to.includes(",") ? "muted" : "text") : "";
@@ -605,7 +608,7 @@ function statusRows(details: Record<string, unknown>, paint: Paint): Row[] | nul
 				: status.waits === "cleared"
 					? "no longer waiting for anyone"
 					: "";
-	const rows: Row[] = [{ text: `${theme.fg("success", "✓")} ${paint.say(head)}${waits ? theme.fg("warning", ` · ${waits}`) : ""}` }];
+	const rows: Row[] = [{ text: `${theme.fg("success", "✓")} ${paint.say(head)}${waits ? paintCallsigns(theme, ` · ${waits}`, status.waitingFor ?? [], (t) => theme.fg("warning", t)) : ""}` }];
 	const waiters = status.waiters ?? [];
 	if (waiters.length > 0) rows.push(warned(theme, muted(`${waiters.join(", ")} ${waiters.length === 1 ? "waits" : "wait"} for you.`)));
 	if (status.cycle?.length) rows.push(warned(theme, muted(`This closes a wait cycle: ${status.cycle.join(" → ")}.`)));
@@ -621,7 +624,7 @@ function claimRows(details: Record<string, unknown>, paint: Paint): Row[] | null
 	if (claim.claimed.length > 0) {
 		rows.push(done(paint, `claimed ${claim.claimed.join(", ")}`));
 		// A lane overlap is news for the human too; the model is told it with the paths claimed.
-		if (claim.overlaps?.length) rows.push(warned(theme, theme.fg("warning", `${laneOverlapText(claim.overlaps)}.`)));
+		if (claim.overlaps?.length) rows.push(warned(theme, paintCallsigns(theme, `${laneOverlapText(claim.overlaps)}.`, claim.overlaps.map((o) => o.owner), (t) => theme.fg("warning", t))));
 	}
 	if (claim.taken?.length) rows.push(done(paint, `claimed ${claim.taken.join(", ")}`));
 	if (claim.renewed?.length) rows.push(done(paint, `renewed ${claim.renewed.join(", ")}`));

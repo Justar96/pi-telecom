@@ -8,16 +8,6 @@
  */
 import { basename } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import {
-	type Component,
-	type KeybindingsManager,
-	matchesKey,
-	type SelectItem,
-	SelectList,
-	type TUI,
-	truncateToWidth,
-	visibleWidth,
-} from "@earendil-works/pi-tui";
 import { UNRESPONSIVE_MS } from "./awareness.ts";
 import { type BoardScope, familyOrder, idleFor, liveClaims } from "./board.ts";
 import { type PlaceCache, sameRepo, workingCheckout } from "./project.ts";
@@ -25,6 +15,7 @@ import {
 	boardCallsigns,
 	callsignText,
 	HangingText,
+	HEADER_COLOR,
 	type Paint,
 	paintCallsigns,
 	plainText,
@@ -36,6 +27,7 @@ import {
 	unmarked,
 	quietCallsign,
 } from "./render.ts";
+import { type Component, type Keybindings, keyName, pressed, screenRows, truncateToWidth, type UiHost, visibleWidth } from "./term.ts";
 import type { Presence } from "./transport.ts";
 import { elapsed, plural } from "./util.ts";
 
@@ -191,7 +183,7 @@ export function widgetLines(snap: TeamSnapshot, paint: Paint, width: number, pla
 	const lines: string[] = [];
 
 	const busy = team.filter((p) => stateOf(p, self, now) === "busy").length;
-	const title = ` ${paint.bold(plainText(paint, "telecom"))} `;
+	const title = ` ${paint.bold(paint.fg(HEADER_COLOR, "telecom"))} `;
 	const counts = team.length === 0 ? "no one else here yet" : `${plural(team.length, "other agent")}${busy > 0 ? ` · ${busy} busy` : ""}`;
 	const right = ` ${paint.fg("dim", counts)} `;
 	const rule = Math.max(0, width - visibleWidth(title) - visibleWidth(right) - 2);
@@ -292,8 +284,8 @@ function hintRow(paint: Paint, keys: string, aside: readonly string[], width: nu
 
 export interface BoardPanelOptions {
 	theme: Theme;
-	keybindings: KeybindingsManager;
-	tui: TUI;
+	keybindings: Keybindings;
+	tui: UiHost;
 	scope: BoardScope;
 	/** The board text for a scope: what the model's `board` action returns. */
 	board: (scope: BoardScope) => string;
@@ -331,24 +323,25 @@ export class BoardPanel implements Component {
 
 	handleInput(data: string): void {
 		const { keybindings, tui } = this.opts;
-		if (keybindings.matches(data, "tui.select.cancel") || keybindings.matches(data, "tui.select.confirm") || data === "q") {
+		const key = keyName(data);
+		if (pressed(keybindings, data, "tui.select.cancel") || pressed(keybindings, data, "tui.select.confirm") || key === "q") {
 			this.opts.done();
 			return;
 		}
-		if (matchesKey(data, "tab") || matchesKey(data, "left") || matchesKey(data, "right")) {
+		if (key === "tab" || key === "left" || key === "right") {
 			this.scope = this.scope === "project" ? "machine" : "project";
 			this.offset = 0;
 			this.note = "";
 			this.refresh();
-		} else if (data === "w") {
+		} else if (key === "w") {
 			this.note = this.opts.toggleWidget() ? "widget on" : "widget off";
-		} else if (keybindings.matches(data, "tui.select.up")) {
+		} else if (pressed(keybindings, data, "tui.select.up")) {
 			this.offset = Math.max(0, this.offset - 1);
-		} else if (keybindings.matches(data, "tui.select.down")) {
+		} else if (pressed(keybindings, data, "tui.select.down")) {
 			this.offset++;
-		} else if (keybindings.matches(data, "tui.select.pageUp")) {
+		} else if (pressed(keybindings, data, "tui.select.pageUp")) {
 			this.offset = Math.max(0, this.offset - 10);
-		} else if (keybindings.matches(data, "tui.select.pageDown")) {
+		} else if (pressed(keybindings, data, "tui.select.pageDown")) {
 			this.offset += 10;
 		} else {
 			return;
@@ -363,12 +356,12 @@ export class BoardPanel implements Component {
 		const [first = "", ...rest] = this.text.split("\n");
 		const callsigns = boardCallsigns(this.text);
 		const tab = (scope: BoardScope, label: string) =>
-			scope === this.scope ? theme.bg("selectedBg", theme.bold(theme.fg("accent", ` ${label} `))) : theme.fg("muted", ` ${label} `);
-		const title = ` ${theme.bold(plainText(theme, "Telecom"))}   ${tab("project", "this repository")} ${tab("machine", "this machine")}`;
+			scope === this.scope ? theme.bold(theme.fg("accent", `● ${label}`)) : theme.fg("muted", `○ ${label}`);
+		const title = ` ${theme.bold(theme.fg(HEADER_COLOR, "Telecom"))}   ${tab("project", "this repository")}   ${tab("machine", "this machine")}`;
 		const indented = (text: string | readonly Line[]) => new HangingText(text).render(Math.max(1, width - 2)).map((line) => ` ${line}`);
 		const subtitle = indented(paintCallsigns(theme, tilde(unmarked(first)), callsigns, (t) => theme.fg("muted", t)));
 		const body = indented(styleBoard(theme, rest.join("\n").replace(/^\n+/, ""), callsigns, { spacious: true }));
-		const room = Math.max(4, this.opts.tui.terminal.rows - PANEL_CHROME_ROWS);
+		const room = Math.max(4, screenRows(this.opts.tui) - PANEL_CHROME_ROWS);
 		const scrolls = body.length > room;
 		this.offset = Math.min(this.offset, Math.max(0, body.length - room));
 		const visible = scrolls ? body.slice(this.offset, this.offset + room) : body;
@@ -394,9 +387,13 @@ export class BoardPanel implements Component {
 	}
 }
 
+/** Columns of the command list's left column: the longest command with its arguments, and a gap. */
+const COMMAND_COLUMN = 26;
+
 export interface CommandListOptions {
 	theme: Theme;
-	tui: TUI;
+	keybindings: Keybindings;
+	tui: UiHost;
 	/** Who this is, for the title: `alpha · 2 peers`, or `off`. */
 	status: string;
 	done: (command: CommandSpec | undefined) => void;
@@ -405,45 +402,44 @@ export interface CommandListOptions {
 /** `/telecom help`: every command with what it does; enter runs it, or starts typing its arguments. */
 export class CommandList implements Component {
 	private readonly opts: CommandListOptions;
-	private readonly list: SelectList;
+	private selected = 0;
 
 	constructor(opts: CommandListOptions) {
 		this.opts = opts;
-		const { theme } = opts;
-		const items: SelectItem[] = COMMANDS.map((c) => ({ value: c.name, label: usage(c), description: c.about }));
-		this.list = new SelectList(items, items.length, {
-			selectedPrefix: (t) => theme.fg("accent", t),
-			selectedText: (t) => theme.bold(theme.fg("accent", t)),
-			description: (t) => theme.fg("muted", t),
-			scrollInfo: (t) => theme.fg("dim", t),
-			noMatch: (t) => theme.fg("warning", t),
-		}, { minPrimaryColumnWidth: 22, maxPrimaryColumnWidth: 26 });
-		this.list.onSelect = (item) => opts.done(COMMANDS.find((c) => c.name === item.value));
-		this.list.onCancel = () => opts.done(undefined);
 	}
 
 	handleInput(data: string): void {
-		this.list.handleInput(data);
-		this.opts.tui.requestRender();
+		const { keybindings, done, tui } = this.opts;
+		if (pressed(keybindings, data, "tui.select.cancel")) return done(undefined);
+		if (pressed(keybindings, data, "tui.select.confirm")) return done(COMMANDS[this.selected]);
+		const step = pressed(keybindings, data, "tui.select.up") ? -1 : pressed(keybindings, data, "tui.select.down") ? 1 : 0;
+		if (step === 0) return;
+		this.selected = (this.selected + step + COMMANDS.length) % COMMANDS.length;
+		tui.requestRender();
+	}
+
+	/** One command: what to type, and what it does. */
+	private row(command: CommandSpec, selected: boolean): string {
+		const { theme } = this.opts;
+		const name = usage(command).padEnd(COMMAND_COLUMN);
+		return selected ? theme.bold(theme.fg("accent", `→ ${name}${command.about}`)) : `  ${plainText(theme, name)}${theme.fg("muted", command.about)}`;
 	}
 
 	render(width: number): string[] {
 		const { theme } = this.opts;
-		const title = ` ${theme.bold(plainText(theme, "Telecom commands"))}`;
+		const title = ` ${theme.bold(theme.fg(HEADER_COLOR, "Telecom commands"))}`;
 		const status = `${this.opts.status} `;
 		const gap = width - visibleWidth(title) - visibleWidth(status);
 		return [
 			rule(theme, width),
 			gap >= 2 ? `${title}${" ".repeat(gap)}${status}` : truncateToWidth(title, width, "…"),
 			"",
-			...this.list.render(width),
+			...COMMANDS.map((c, i) => this.row(c, i === this.selected)),
 			"",
 			hintRow(theme, "↑↓ move · enter run · esc close", ["commands with arguments open in the editor"], width),
 			rule(theme, width),
 		].map((line) => truncateToWidth(line, width, "…"));
 	}
 
-	invalidate(): void {
-		this.list.invalidate();
-	}
+	invalidate(): void {}
 }

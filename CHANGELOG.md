@@ -14,13 +14,17 @@ All notable changes to `@justar_96/pi-telecom`. The format follows
   says who answers, never wakes anyone, and the answer comes to the asker alone. Agents wrote this in
   every long session, were refused, and wrote the question out again.
 - The live widget shows whom each agent waits on, and how many agents are busy.
+- `docs/guide.md`: the full reference. The README is now a short introduction.
 
 ### Changed
 
 - **A cleaner look, drawn as a tree.** What came of a call hangs from it on branches, one per
   recipient, claim or reason. On the board this agent comes first, each agent's task, waits and claims
   line up under it, and subagents hang from their parent. A team update is grouped by agent. Headers
-  are bold and what hangs from them is dimmer.
+  are bold and coloured, and what hangs from them is dimmer.
+- **No filled blocks.** Messages and calls have a thin coloured edge and no background. A teammate's name
+  has its colour wherever it is mentioned, message text included, and the colours are picked from those
+  the theme draws apart: in some themes one agent in four looked like plain text.
 - No emoji on screen: panels, the widget and the footer say `telecom` in words, and a session telecom
   names is `» alpha · <task>`. Sessions named by an older version are still renamed. The text the
   model reads keeps its marks.
@@ -30,7 +34,8 @@ All notable changes to `@justar_96/pi-telecom`. The format follows
 
 ### Fixed
 
-- A row cut with `…` lost the panel's background from there to the edge.
+- **Telecom loads in omp 19.7 again.** omp no longer lets an extension import pi's `pi-tui`, so telecom has
+  its own text and key handling (`src/term.ts`). The `/telecom` panels also follow omp's new key bindings.
 - A path claim's expiry notice says there were no *edits* inside it, which is what is measured. It said
   "no activity" to agents that had been running commands there.
 - `npm run audit` no longer stops on a call whose `paths` was written as one string.

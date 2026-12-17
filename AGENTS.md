@@ -2,7 +2,8 @@
 
 A pi extension (`@justar_96/pi-telecom`) that connects pi sessions working in the same project:
 callsigns, presence, team briefs, change notices, edit guard, claims/locks, `telecom` tool, and
-`/telecom` command. `README.md` is for users; this file is for working on the code.
+`/telecom` command. `README.md` is for users: short, plain and for a first read; `docs/guide.md` is their full
+reference, and a behaviour change is described there. This file is for working on the code.
 
 **Read before changing code:**
 - [Rules the code must keep](#rules-the-code-must-keep) (all 10, below)
@@ -33,7 +34,7 @@ TELECOM_OMP=<omp cli> npm run e2e:omp                       # real omp + pi proc
 
 - **Exit codes:** `0` pass, `1` failure, `2` missing precondition (no model / provider refused). Never treat `2` as a pass.
 - **Provider extensions:** live scripts run with `--no-extensions`. Pass a provider extension with `TELECOM_LIVE_EXTENSIONS=/path/to/provider/index.ts`.
-- **Models & docs:** live tests, results, and docs name only the models in `scripts/lab-models.mjs` (Claude Sonnet 5.5, GPT-6.1 Terra, Gemini 4 Neon). Never put measured hit rates, timings, or `npm run audit` counts in `README.md`; put them in PRs or release notes.
+- **Models & docs:** live tests, results, and docs name only the models in `scripts/lab-models.mjs` (Claude Sonnet 5.5, GPT-6.1 Terra, Gemini 4 Neon). Never put measured hit rates, timings, or `npm run audit` counts in `README.md` or `docs/guide.md`; put them in PRs or release notes.
 - **Before a release:** run `e2e:matrix` and `e2e:cache` whenever model-facing text, tool schema, or delivery changed; `screenshots` when transcript rendering changed. Live checks judge safety/outcomes, not one path. `e2e:cache` compares medians from the second request on, separating misses from new tokens per hit.
 - **Evidence first:** run `npm run audit` over all local sessions before changing behaviour rules; small manual samples have misled past changes.
 - **Portability:** CI runs `npm run check` on Linux, macOS, and Windows (Node 24 & 26). Use native canonical paths (never globally lowercase or Unicode-normalize filenames); globs use `/` internally; treat filesystem read errors as transient retries, never malformed JSON; await `driver.stop()` before deleting scratch dirs.
@@ -66,7 +67,8 @@ TELECOM_OMP=<omp cli> npm run e2e:omp                       # real omp + pi proc
 | `src/callsign.ts` | Callsign selection and collision resolution (imports only types from `transport.ts`). |
 | `src/config.ts` | `PI_TELECOM_*` env vars, read at session start (never at import). |
 | `src/host.ts` | Host detection (`hostOf`: pi vs omp) and host differences (`OMP_TOOL_FIELDS`, `renderContext`). Pure. |
-| `src/render.ts` | Transcript display: message renderers, colours, `Panel`, `tree`, `styleBoard`, `proseStyler`. Display only: bold headers, quieter branches, no emoji on screen (`unmarked`). |
+| `src/render.ts` | Transcript display: message renderers, colours, `Panel`, `tree`, `styleBoard`, `proseStyler`. Display only: bold coloured headers, quieter branches, agents told apart by colour in any theme (`agentPalette`), no backgrounds, no emoji on screen (`unmarked`). |
+| `src/term.ts` | Text width, wrapping, cutting, key names and the host UI types: what `pi-tui` would give, which omp refuses to load (**never import `pi-tui` in `src/`**, not even a type). Pure. |
 | `src/view.ts` | Human UI: footer, live widget, `/telecom` TUI panels, command table. RPC gets plain text. |
 | `src/util.ts` | Small helpers (`clip`, `ago`, `fileFingerprint`, `newId`, `setBounded`, `pairKey`). |
 | `test/harness.ts` | Fake `pi` driving real extension instances in one process. |
@@ -77,7 +79,7 @@ TELECOM_OMP=<omp cli> npm run e2e:omp                       # real omp + pi proc
 when only types are needed, never `import { type A }`). `index` wires the top-level parts, which
 import `runtime` and lower modules only (`lifecycle`, `command`, `actions`, `inbound` know peer
 parts only as types, except `turns → lifecycle` for `adoptRepo`). Key lower edges:
-`actions, command → address → board`; `actions, command → tool → render → callsign`;
+`actions, command → address → board`; `actions, command → tool → render → callsign, term`; `view → term`;
 `runtime → board, view, ledger, transport, log, glob`; `actions, command, turns → log → glob, project, transport, callsign`;
 `actions, board → locks → glob`; `waiting → locks, awareness, family, render, transport`;
 `address, board → awareness → glob → project`; `address, board, guard → family → transport`;
@@ -168,8 +170,9 @@ agents did** (`npm run audit`), not from what a few transcripts suggest.
 - TypeScript, `strict`, **erasable syntax only**: sources ship raw and Node strips the types, so
   no `enum`, `namespace` or constructor parameter properties. Relative imports carry `.ts`; use
   `import type` for types.
-- No runtime dependencies. Host packages (`@earendil-works/pi-ai`, `pi-coding-agent`, `pi-tui`,
-  `typebox`) are `peerDependencies` with `"*"`, and `devDependencies` only for typechecking.
+- No runtime dependencies. Host packages (`@earendil-works/pi-ai`, `pi-coding-agent`,
+  `typebox`) are `peerDependencies` with `"*"`, and `devDependencies` only for typechecking; `pi-tui`
+  is a dev dependency only, which `test/term.test.ts` holds `src/term.ts` against.
 - Tabs, double quotes, trailing commas.
 - Comments explain *why*, especially for anything a reader could "simplify" into a bug. Module
   headers say what the module owns.

@@ -1357,6 +1357,8 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		...TOOL_SPEC,
 		// omp offers extension tools only on discovery, and asks before running them, unless told.
 		...(hostOf(rt.pi) === "omp" ? OMP_TOOL_FIELDS : {}),
+		renderCall: (args, theme, last) => TOOL_SPEC.renderCall(args, theme, last, rt.knownCallsigns()),
+		renderResult: (result, options, theme, last) => TOOL_SPEC.renderResult(result, options, theme, last, rt.knownCallsigns()),
 		async execute(_toolCallId, params) {
 			if (!rt.enabled) return fail(OFF_TEXT);
 			if (!rt.self || !rt.transport) {

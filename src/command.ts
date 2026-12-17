@@ -60,8 +60,8 @@ export function registerCommand(rt: Runtime, life: Lifecycle, inbound: Inbound):
 		const status = rt.self
 			? `${callsignText(p, rt.self.callsign)}${p.fg("dim", ` · ${plural(rt.team().length, "other agent")}`)}`
 			: p.fg("dim", rt.enabled ? "not connected" : "off");
-		const chosen = await ctx.ui.custom<CommandSpec | undefined>((tui, theme, _keybindings, done) =>
-			new CommandList({ theme, tui, status, done }),
+		const chosen = await ctx.ui.custom<CommandSpec | undefined>((tui, theme, keybindings, done) =>
+			new CommandList({ theme, keybindings, tui, status, done }),
 		);
 		if (!chosen || chosen.name === "help") return;
 		if (chosen.args) {

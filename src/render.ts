@@ -5,11 +5,10 @@
  * The model reads each message's `content` verbatim; nothing here changes it. These renderers only
  * change what the human sees:
  *
- * - Every telecom panel (a peer's message, or this agent's own `telecom` call) is one block on the
- *   custom-message background with a coloured edge, so coordination reads as one thread, apart
- *   from file edits and shell output.
- * - Each agent keeps one colour on every screen (`agentColor`): the edge of its messages, its
- *   callsign on the board, in the widget and in the footer. A subagent takes its parent's colour.
+ * - Every telecom panel (a peer's message, or this agent's own `telecom` call) has a coloured edge and
+ *   a bold, coloured header, and no background: a transcript full of filled blocks is hard to read.
+ * - Each agent keeps one colour on every screen (`agentColor`): the edge of its messages, and its
+ *   callsign wherever it is mentioned. A subagent takes its parent's colour.
  * - Instructions written for the model (`telecom({ … })` calls, "(Reply only if …)") are dimmed,
  *   so the human reads the message itself first.
  * - What belongs to something hangs from it on a branch (`tree`): a call's results under the call,
@@ -23,8 +22,8 @@
  */
 import { homedir } from "node:os";
 import type { ExtensionAPI, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { type Component, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { NATO } from "./callsign.ts";
+import { type Component, visibleWidth, wrapText } from "./term.ts";
 import { escapeRegExp } from "./util.ts";
 
 export const MESSAGE_TYPES = {
@@ -65,18 +64,53 @@ const EDGE = "▎";
 /** A board's detail labels share one column of this width, so every agent's values line up. */
 const LABEL_WIDTH = 8;
 
+/** The colour of telecom's own headers, kept apart from the agents'. */
+export const HEADER_COLOR: ThemeColor = "customMessageLabel";
+/** How many colours the agents take turns through. */
+const AGENT_PALETTE = 4;
+/** Colours a callsign can take, in order of preference. Theme tokens, so a theme change recolours. */
+const AGENT_COLORS: readonly ThemeColor[] = [
+	"syntaxKeyword", "syntaxVariable", "syntaxString", "thinkingXhigh", "mdLink", "syntaxType", "mdCode", "syntaxFunction", "syntaxNumber", "accent",
+];
 /**
- * Colours a callsign can take: distinct from one another and from the state colours (success,
- * warning, error), in pi's own themes and in most others. Theme tokens, so a theme change recolours.
+ * What a callsign must not look like, the most important first. Themes reuse a few colours for many
+ * tokens: in one, the third agent was the colour of plain text. A theme with too few colours left
+ * gives up the last group, then the one before it.
  */
-const AGENT_COLORS: readonly ThemeColor[] = ["accent", "syntaxKeyword", "syntaxVariable", "syntaxString"];
+const NOT_AN_AGENT: ReadonlyArray<readonly ThemeColor[]> = [["text", "muted", "dim", "customMessageText", "toolOutput", "error"], ["warning", HEADER_COLOR], ["success"]];
+
+/** How `paint` draws `color`, to compare two; null for a token this theme does not have. */
+function look(paint: Paint, color: ThemeColor): string | null {
+	try {
+		return paint.fg(color, "x");
+	} catch {
+		return null;
+	}
+}
+
+/** The agents' colours in this theme: as many as `AGENT_PALETTE` that can be told apart. */
+function agentPalette(paint: Paint): ThemeColor[] {
+	const palette: ThemeColor[] = [];
+	const taken = new Set<string>();
+	for (let groups = NOT_AN_AGENT.length; groups > 0; groups--) {
+		const avoid = new Set(NOT_AN_AGENT.slice(0, groups).flat().map((c) => look(paint, c)));
+		for (const color of AGENT_COLORS) {
+			const drawn = look(paint, color);
+			if (drawn === null || avoid.has(drawn) || taken.has(drawn)) continue;
+			taken.add(drawn);
+			palette.push(color);
+			if (palette.length === AGENT_PALETTE) return palette;
+		}
+	}
+	return palette.length > 0 ? palette : AGENT_COLORS.slice(0, AGENT_PALETTE);
+}
 
 /**
  * An agent's colour, the same in every session: NATO callsigns take turns through the palette (so
  * alpha, bravo, charlie and delta never share one), any other name is hashed, and a subagent
  * (`alpha-2`) takes its parent's.
  */
-export function agentColor(callsign: string): ThemeColor {
+export function agentColor(callsign: string, paint: Paint = PLAIN): ThemeColor {
 	const stem = callsign.replace(/-\d+$/, "");
 	const nato = (NATO as readonly string[]).indexOf(stem);
 	let index = nato;
@@ -84,7 +118,8 @@ export function agentColor(callsign: string): ThemeColor {
 		index = 0;
 		for (const ch of stem) index = (index * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
 	}
-	return AGENT_COLORS[index % AGENT_COLORS.length] as ThemeColor;
+	const palette = agentPalette(paint);
+	return palette[index % palette.length] as ThemeColor;
 }
 
 /** A callsign as every telecom surface shows it: bold, in its colour. */
@@ -94,7 +129,7 @@ export function callsignText(paint: Paint, callsign: string): string {
 
 /** The same without the weight: in what hangs under a header, where only the header is bold. */
 export function quietCallsign(paint: Paint, callsign: string): string {
-	return paint.fg(agentColor(callsign), callsign);
+	return paint.fg(agentColor(callsign, paint), callsign);
 }
 
 /** Text under a header: quieter than it, a subagent's (`dim`) quieter still, callsigns in their colours. */
@@ -316,7 +351,7 @@ export class HangingText implements Component {
 			const rows = this.clipped.has(index) ? [oneRow(flat, room)] : wrapHanging(flat, room);
 			for (const [i, row] of rows.entries()) lines.push(led ? (i === 0 ? first : rest) + row : row);
 		}
-		const bounded = lines.map((line) => (visibleWidth(line) > width ? (wrapTextWithAnsi(line, width)[0] ?? "") : line));
+		const bounded = lines.map((line) => (visibleWidth(line) > width ? (wrapText(line, width)[0] ?? "") : line));
 		this.cache = { width, lines: bounded };
 		return bounded;
 	}
@@ -330,11 +365,11 @@ export class HangingText implements Component {
 function wrapHanging(line: string, width: number): string[] {
 	const plain = line.replace(/\x1b\[[0-9;]*m/g, "");
 	const hang = Math.min(/^\s*(?:[•\-*●○◌✓✗!?│] |\d{1,3}[.)] )?/.exec(plain)?.[0].length ?? 0, Math.floor(width / 2));
-	const [first = "", ...rest] = wrapTextWithAnsi(line, width);
+	const [first = "", ...rest] = wrapText(line, width);
 	if (rest.length === 0) return [first];
 	// Re-wrap the remainder at the narrower width so nothing overflows once indented.
 	const remainder = rest.map((part) => part.trimStart()).join(" ");
-	return [first, ...wrapTextWithAnsi(remainder, Math.max(1, width - hang)).map((part) => " ".repeat(hang) + part)];
+	return [first, ...wrapText(remainder, Math.max(1, width - hang)).map((part) => " ".repeat(hang) + part)];
 }
 
 /**
@@ -367,17 +402,15 @@ export class Folded implements Component {
 interface PanelOptions {
 	/** The edge, already coloured; none for a plain block. */
 	edge?: string;
-	/** Applied to each full-width line: the panel's background. */
-	bg?: (line: string) => string;
-	/** Columns between the edge and the text, and after the text. */
+	/** Columns between the edge and the text, and kept free after the text. */
 	padX: number;
 }
 
 /**
- * A block with a coloured left edge and a background across the full width. The tool's call and
- * result are two panels (pi renders them separately) with the same edge, so they read as one
- * block. No blank rows inside: with several agents the transcript is mostly telecom, and every
- * padding row pushed the work itself off the screen.
+ * A block with a coloured left edge, and no background: colour is for the header and the agents'
+ * names. The tool's call and result are two panels (pi renders them separately) with the same edge,
+ * so they read as one block. No blank rows inside: with several agents the transcript is mostly
+ * telecom, and every padding row pushed the work itself off the screen.
  */
 export class Panel implements Component {
 	private readonly child: Component;
@@ -391,18 +424,13 @@ export class Panel implements Component {
 
 	render(width: number): string[] {
 		if (this.cache?.width === width) return this.cache.lines;
-		const { edge = "", bg } = this.opts;
+		const { edge = "" } = this.opts;
 		// A host that passes no padding (omp has no `outputPad`) gets pi's default, not NaN widths.
 		const padX = Number.isFinite(this.opts.padX) && this.opts.padX >= 0 ? this.opts.padX : DEFAULT_PAD;
 		const edgeWidth = edge ? visibleWidth(edge) : 0;
 		const left = edge + " ".repeat(padX);
 		const inner = Math.max(1, width - edgeWidth - padX * 2);
-		const rows = this.child.render(inner);
-		const lines = rows.map((row) => {
-			const fill = Math.max(0, width - edgeWidth - padX - visibleWidth(row));
-			const line = left + row + " ".repeat(fill);
-			return bg ? bg(line) : line;
-		});
+		const lines = this.child.render(inner).map((row) => left + row);
 		this.cache = { width, lines };
 		return lines;
 	}
@@ -413,18 +441,17 @@ export class Panel implements Component {
 	}
 }
 
-/** `line` in one row of `width`: cut with "…" when it would wrap. Only the shared wrap helper is
- *  used: pi's and omp's `truncateToWidth` take different ellipsis arguments. */
+/** `line` in one row of `width`: cut with "…", at a space when it has one, when it would wrap. */
 export function oneRow(line: string, width: number): string {
 	if (visibleWidth(line) <= width) return line;
-	const head = wrapTextWithAnsi(line, Math.max(1, width - 1))[0] ?? "";
-	// Only what the text set is closed: a full reset would also end the panel's background here.
+	const head = wrapText(line, Math.max(1, width - 1))[0] ?? "";
+	// Only what the text set is closed: a full reset would also end a background the host drew behind it.
 	return `${head.replace(/\s+$/, "")}\x1b[22;23;24;39m…`;
 }
 
 /**
- * The panel every telecom message and call is drawn in: a coloured edge on the message
- * background, no blank rows of its own (the transcript spaces blocks already). `clipped`: body
+ * The panel every telecom message and call is drawn in: a coloured edge, no background, no blank
+ * rows of its own (the transcript spaces blocks already). `clipped`: body
  * lines (by index) kept to one row. `foldRows`: cut to that many screen rows.
  */
 export function telecomPanel(
@@ -436,7 +463,6 @@ export function telecomPanel(
 ): Panel {
 	return new Panel(foldedText(theme, body, opts), {
 		edge: theme.fg(edgeColor, EDGE),
-		bg: (line) => theme.bg("customMessageBg", line),
 		padX: padX ?? DEFAULT_PAD,
 	});
 }
@@ -584,7 +610,7 @@ export function styleBoard(
 	const text = (t: string) => paintCallsigns(paint, t, callsigns);
 	const quiet = (t: string) => childText(paint, t, callsigns);
 	const lines = tilde(source).split("\n");
-	const top: Line[] = opts.title ? [headText(paint, unmarked(lines.shift() ?? ""), callsigns)] : [];
+	const top: Line[] = opts.title ? [headText(paint, unmarked(lines.shift() ?? ""), callsigns, HEADER_COLOR)] : [];
 	const agents: AgentNode[] = [];
 	const news = new Map<string, Array<{ label: string; value: string }>>();
 	/** What follows the agents: a heading with its branches, or one line of text. */
@@ -621,7 +647,7 @@ export function styleBoard(
 		const asks = /^(Unanswered asks)(.*?):?$/.exec(line);
 		listing = line === "Locks:" || asks !== null;
 		if (listing) {
-			const head = asks ? `${paint.bold(paint.fg("warning", asks[1] ?? ""))}${paint.fg("muted", asks[2] ?? "")}` : headText(paint, "Locks");
+			const head = asks ? `${paint.bold(paint.fg("warning", asks[1] ?? ""))}${paint.fg("muted", asks[2] ?? "")}` : headText(paint, "Locks", [], HEADER_COLOR);
 			after.push({ head, branches: [] });
 			continue;
 		}
@@ -692,7 +718,7 @@ export function styleLog(paint: Paint, source: string): Line[] {
 	const names = [...new Set(entries.flatMap((m) => (m?.[2] ? [m[2]] : [])))];
 	const width = Math.max(0, ...entries.map((m) => m?.[1]?.length ?? 0));
 	return [
-		headText(paint, unmarked(first), names),
+		headText(paint, unmarked(first), names, HEADER_COLOR),
 		...rest.map((line, i): Line => {
 			const m = entries[i];
 			if (!m) return dimCalls(paint, line, (t) => paintCallsigns(paint, t, names));
@@ -733,7 +759,7 @@ function isHint(line: string): boolean {
 }
 
 function toneColor(tone: TelecomMessageDetails["tone"]): ThemeColor {
-	return tone === "warning" ? "warning" : tone === "accent" ? "accent" : "customMessageLabel";
+	return tone === "warning" ? "warning" : tone === "accent" ? "accent" : HEADER_COLOR;
 }
 
 /** The header: `**📡 Ask from bravo** — they are blocked`, bold, without its marks. */
@@ -754,11 +780,11 @@ function styleBody(paint: Paint, customType: string, lines: readonly string[], c
 	if (customType === MESSAGE_TYPES.change) return styleChanges(paint, lines, callsigns);
 	if (PROSE_TYPES.has(customType)) {
 		const prose = proseStyler(paint, callsigns);
-		return lines.map((line) => (isHint(line) ? paint.fg("dim", line) : INNER_HEAD.test(line) ? styleHeader(paint, line, "customMessageLabel", callsigns) : prose(line)));
+		return lines.map((line) => (isHint(line) ? paint.fg("dim", line) : INNER_HEAD.test(line) ? styleHeader(paint, line, HEADER_COLOR, callsigns) : prose(line)));
 	}
 	return lines.map((line) => {
 		if (isHint(line)) return paint.fg("dim", line);
-		if (INNER_HEAD.test(line)) return styleHeader(paint, line, "customMessageLabel", callsigns);
+		if (INNER_HEAD.test(line)) return styleHeader(paint, line, HEADER_COLOR, callsigns);
 		const ask = ASK_LINE.exec(line);
 		if (ask) return `  ${styleAsk(paint, ask)}`;
 		return dimCalls(paint, line, (t) => paintCallsigns(paint, t, callsigns));
@@ -842,12 +868,13 @@ function styleRoute(paint: Paint, route: Route, color: ThemeColor, callsigns: re
 
 /** A brief's first line, shortened: `team` (the first brief) or `team update`. */
 function briefTitle(paint: Paint, first: string): string | null {
-	if (/^📡 Telecom — team update\b/.test(first)) return paint.bold(paint.fg("customMessageLabel", "team update"));
-	if (/^📡 Telecom — /.test(first)) return paint.bold(paint.fg("customMessageLabel", "team"));
+	if (/^📡 Telecom — team update\b/.test(first)) return paint.bold(paint.fg(HEADER_COLOR, "team update"));
+	if (/^📡 Telecom — /.test(first)) return paint.bold(paint.fg(HEADER_COLOR, "team"));
 	return null;
 }
 
-export function registerRenderers(pi: ExtensionAPI): void {
+/** `teammates`: callsigns to colour wherever a message mentions them. */
+export function registerRenderers(pi: ExtensionAPI, teammates: () => readonly string[] = () => []): void {
 	for (const customType of Object.values(MESSAGE_TYPES)) {
 		pi.registerMessageRenderer<TelecomMessageDetails>(customType, (message, options, theme) => {
 			// omp passes no `outputPad`: the panel then takes pi's default.
@@ -859,13 +886,14 @@ export function registerRenderers(pi: ExtensionAPI): void {
 			const callsigns = [
 				...(details.fromCallsign ? [details.fromCallsign] : []),
 				...(details.callsigns ?? []),
+				...teammates(),
 				// Briefs from older runtimes carry no callsigns: find them in the text.
 				...(customType === MESSAGE_TYPES.brief && !details.callsigns ? boardCallsigns(raw) : []),
 			];
 			const tone = toneColor(details.tone);
 			// The edge takes the sender's colour, so one agent's messages read as one thread; news
 			// with no single sender (a brief, an expiry) takes the tone's.
-			const edge = details.fromCallsign ? agentColor(details.fromCallsign) : details.tone ? tone : "borderMuted";
+			const edge = details.fromCallsign ? agentColor(details.fromCallsign, theme) : details.tone ? tone : "borderMuted";
 			// A folded brief is one row: what changed, after its title.
 			if (customType === MESSAGE_TYPES.brief && !expanded) {
 				const title = briefTitle(theme, first) ?? styleHeader(theme, first, tone, callsigns);

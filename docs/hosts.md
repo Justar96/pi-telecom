@@ -37,7 +37,7 @@ to trip over.
   (`extensions.md`, `packages.md`, `tui.md`) and `examples/extensions/README.md`. The exact types
   are in `dist/core/extensions/types.d.ts`.
 
-## oh-my-pi (omp 18.18)
+## oh-my-pi (omp 19.7)
 
 omp loads pi extensions through a legacy shim (`@earendil-works/*` imports map to omp's
 packages). `hostOf` tells it apart by API methods pi lacks (`registerTranscriptPresenter`,
@@ -58,6 +58,12 @@ packages). `hostOf` tells it apart by API methods pi lacks (`registerTranscriptP
   `(message, { expanded }, theme)`, with no `outputPad`.
 - `sendMessage` steers while streaming whatever `triggerTurn` says (omp 19.1), so `passive` keeps
   passing no options there.
+- omp refuses to load an extension that imports `@earendil-works/pi-tui`, a type included (19.7): its
+  own pi-tui is another library. `src/term.ts` has what telecom needs of it (widths, wrapping, keys),
+  and a test keeps the import out. Any object with `render(width): string[]` is still drawn.
+- UI factories get `{ requestRender, size(), suspend }` instead of pi's `TUI` (`screenRows`), and
+  `keybindings.matches` takes omp's key events, never raw input: `matchesId` takes key names
+  (`pressed`). `handleInput` still gets raw input.
 - `setWidget` and `setStatus` work as in pi. The package manifest is read as `omp ?? pi`.
 - `omp --mode rpc` emits the records the e2e scripts read (`extension_ui_request`, `message_end`,
   `agent_start`/`agent_end`). It has no `--name`, `--no-mcp` or setup in RPC mode, and honours

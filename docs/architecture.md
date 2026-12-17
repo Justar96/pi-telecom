@@ -303,7 +303,9 @@ departed session's entries are read for `LOG_RETENTION_MS`.
   without these facts. Each action's rows need a field older results lack (`sent`, `hint`, `task`,
   `claimed`, `claims`; a reply or a broadcast had all it needs already); without it, the text is
   shown as it is, muted. Nothing is guessed from it.
-- **One look.** A header is bold; what came of it hangs from it on branches (`tree`) and is quieter,
+- **One look.** No backgrounds. A header is bold and in `HEADER_COLOR`, and a teammate's name is in its
+  own colour wherever it is mentioned (`Runtime.knownCallsigns`), out of the colours the theme at hand
+  draws apart (`agentPalette`). What came of it hangs from it on branches (`tree`) and is quieter,
   a subagent's quieter still. Marks such as 📡 and ⚠ are for the model's text and are taken off
   on screen (`unmarked`): an emoji's width differs by terminal, which breaks the rails. Long text
   folds by screen rows.

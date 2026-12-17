@@ -42,6 +42,46 @@ test("render: each agent keeps one colour everywhere, and a subagent takes its p
 	assert.equal(agentColor("ops"), agentColor("ops"), "a custom callsign is stable too");
 });
 
+test("render: agents' colours can be told apart in the theme at hand, and from plain text", () => {
+	// A theme that draws many tokens alike, as some do: accent, header and warning are one colour,
+	// and a syntax colour is that of plain text.
+	const codes: Record<string, number> = {
+		text: 1, customMessageText: 1, syntaxVariable: 1, toolOutput: 1, muted: 2, dim: 3, error: 4, accent: 5, warning: 5, customMessageLabel: 5, syntaxNumber: 5,
+		success: 6, syntaxString: 6, syntaxKeyword: 7, mdLink: 8, syntaxType: 8, mdCode: 8, syntaxFunction: 8,
+	};
+	const theme = {
+		fg: (color: string, text: string) => {
+			if (!(color in codes)) throw new Error(`unknown colour ${color}`);
+			return `<${codes[color]}>${text}`;
+		},
+		bold: (text: string) => text,
+	} as any;
+	const drawn = ["alpha", "bravo", "charlie", "delta"].map((c) => codes[agentColor(c, theme)]);
+	assert.equal(new Set(drawn).size, 4, `${drawn}`);
+	for (const plainish of [1, 2, 3, 4]) assert.ok(!drawn.includes(plainish));
+	assert.deepEqual(drawn.slice(0, 2), [7, 8], "colours that mean something else come last");
+});
+
+test("render: no panel has a background, headers are coloured, and a teammate is coloured wherever it is named", async () => {
+	const proj = makeProject("p-view-colours");
+	const a = await session(proj);
+	await session(proj);
+	await session(proj);
+	await eventually(async () => assert.equal((await a.tool({ action: "board" })).details.peers.length, 2));
+	const tool = a.tools.get("telecom") as any;
+	const backgrounds: string[] = [];
+	const theme = { ...tagged, bg: (color: string, text: string) => (backgrounds.push(color), text) };
+	const args = { action: "send", to: "bravo", message: "charlie has the parser, ask charlie" };
+	const call = tool.renderCall(args, theme, { args, expanded: false }).render(400).join("\n");
+	const named = (name: string) => `*<${agentColor(name)}>${name}</${agentColor(name)}>*`;
+	assert.match(call, /\*<customMessageLabel>send<\/customMessageLabel>\*/);
+	assert.equal(call.split(named("charlie")).length - 1, 2, call);
+	const waiting = { args: { action: "status" } };
+	const status = tool.renderResult({ content: [{ type: "text", text: "status set" }], details: { ok: true, task: "set", waits: "declared", waitingFor: ["bravo"] } }, { expanded: false }, theme, waiting).render(400).join("\n");
+	assert.ok(status.includes(named("bravo")), status);
+	assert.deepEqual(backgrounds, []);
+});
+
 test("render: callsigns are painted as whole words only", () => {
 	const out = paintCallsigns(tagged as any, "alpha told the alphabet to bravo-1 and bravo", ["alpha", "bravo"]);
 	assert.match(out, new RegExp(`\\*<${agentColor("alpha")}>alpha</`));
@@ -63,7 +103,7 @@ test("render: a peer's message keeps the model's instructions quiet and fits its
 	assert.equal(render(plain).render(200).length, 2, "no blank rows: the header and the question");
 	assert.match(text, /<text>Is the new login\(\) final\?<\/text>/, "the question reads as text");
 	assert.match(text, new RegExp(`<${agentColor("bravo")}>▎`), "the edge is the sender's colour");
-	for (const line of render(plain).render(60)) assert.equal(visibleWidth(line), 60);
+	for (const line of render(plain).render(60)) assert.ok(visibleWidth(line) <= 60);
 });
 
 test("render: what an agent wrote to another is drawn as Markdown, and claim patterns are not emphasis", () => {
@@ -224,7 +264,7 @@ test("render: the board is a tree — this agent first, subagents under their pa
 test("render: a call's header is bold and colours each recipient; paths a model wrote as a string still draw", async () => {
 	const a = await session(makeProject("p-view-header"));
 	const tool = a.tools.get("telecom") as any;
-	const call = (args: object) => tool.renderCall(args, tagged, { args, expanded: false, isPartial: true }).render(300).join("\n");
+	const call = (args: object) => tool.renderCall(args, tagged, { args, expanded: false, isPartial: true }).render(900).join("\n");
 	const sent = call({ action: "send", to: "bravo, charlie", cc: "delta", message: "login is async" });
 	for (const name of ["bravo", "charlie", "delta"]) assert.ok(sent.includes(`*<${agentColor(name)}>${name}</${agentColor(name)}>*`), `${name}: ${sent}`);
 	assert.match(sent, /[^*]<text>login is async/, "the message is not the header");
@@ -450,10 +490,14 @@ test("/telecom widget gives an RPC client plain rows, and /telecom off shows in 
 });
 
 /** Make a harness session look like the TUI: `custom()` hands its component to the test. */
-function asTui(s: Session) {
+function asTui(s: Session, host: "pi" | "omp" = "pi") {
 	const shown: { component?: any; done?: Promise<unknown> } = {};
-	const tui = { terminal: { rows: 60, columns: 100 }, requestRender: () => {} };
-	const keybindings = {
+	// omp hands its factories no TUI, and its bindings match key names, not raw input.
+	const tui = host === "omp" ? { size: () => ({ rows: 60, columns: 100 }), requestRender: () => {} } : { terminal: { rows: 60, columns: 100 }, requestRender: () => {} };
+	const keybindings = host === "omp" ? {
+		matches: () => false,
+		matchesId: (id: string, action: string) => ({ "tui.select.cancel": "escape", "tui.select.confirm": "enter", "tui.select.up": "up", "tui.select.down": "down" })[action] === id,
+	} : {
 		matches: (data: string, id: string) =>
 			(id === "tui.select.cancel" && data === "\x1b") ||
 			(id === "tui.select.confirm" && data === "\r") ||
@@ -507,10 +551,22 @@ test("/telecom in the TUI: a live board panel; tab switches to the machine, w th
 	assert.equal(a.notified.length, notified, "the board went to the panel, not to a notification");
 });
 
-test("/telecom help in the TUI: enter runs a command, or opens one with arguments in the editor", async () => {
-	const proj = makeProject("p-view-help");
+test("/telecom in omp's TUI: the panel draws, scrolls and closes with omp's own key bindings", async () => {
+	const a = await session(makeProject("p-view-panel-omp"));
+	const ui = asTui(a, "omp");
+	const command = a.command("");
+	await eventually(() => assert.ok(ui.shown.component, "the panel opened"));
+	assert.match(ui.shown.component.render(90).join("\n"), /You are alpha/);
+	ui.shown.component.handleInput("\t");
+	assert.match(ui.shown.component.render(90).join("\n"), /live on this machine/);
+	ui.shown.component.handleInput("\x1b");
+	await command;
+});
+
+for (const host of ["pi", "omp"] as const) test(`/telecom help in ${host}'s TUI: enter runs a command, or opens one with arguments in the editor`, async () => {
+	const proj = makeProject(`p-view-help-${host}`);
 	const a = await session(proj);
-	const ui = asTui(a);
+	const ui = asTui(a, host);
 	const command = a.command("help");
 	await eventually(() => assert.ok(ui.shown.component));
 	assert.match(ui.shown.component.render(100).join("\n"), /Telecom commands[\s\S]*run <prompt>[\s\S]*start work/);

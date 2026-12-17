@@ -9,7 +9,6 @@
  * hooks, the tool and the command — each take it as their first argument.
  */
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import type { TUI } from "@earendil-works/pi-tui";
 import { Awareness } from "./awareness.ts";
 import { type BoardScope, type BriefState, renderBoard, renderBrief } from "./board.ts";
 import { CALLSIGN_PATTERN } from "./callsign.ts";
@@ -21,6 +20,7 @@ import { type LogEntry, type LogKind, TeamLog } from "./log.ts";
 import { callsignsOf } from "./locks.ts";
 import { type PlaceCache, sameRepo } from "./project.ts";
 import { MESSAGE_TYPES, type Paint, PLAIN, type TelecomMessageDetails } from "./render.ts";
+import type { UiHost } from "./term.ts";
 import {
 	byStart,
 	type Envelope,
@@ -235,9 +235,9 @@ export class Runtime {
 	/** Who was held back by each of our claims (pattern → peer id → callsign), so a release can tell them. */
 	readonly contesters = new Map<string, Map<string, string>>();
 	/** The open `/telecom` panel (TUI only), redrawn on every team refresh like the widget. */
-	panel: { tui: TUI; component: BoardPanel } | null = null;
+	panel: { tui: UiHost; component: BoardPanel } | null = null;
 	/** The live widget (TUI only), while it is shown. */
-	private widget: { tui: TUI; component: TeamWidget } | null = null;
+	private widget: { tui: UiHost; component: TeamWidget } | null = null;
 	private widgetOn = false;
 	/** Where peers' files lie, for the plain widget an RPC client gets: redrawn every refresh. */
 	private readonly widgetPlaces: PlaceCache = new Map();
@@ -399,6 +399,11 @@ export class Runtime {
 	team(peers: readonly Presence[] = this.peers): Presence[] {
 		const me = this.self;
 		return me ? peers.filter((p) => p.id !== me.id && sameRepo(p, me)) : [];
+	}
+
+	/** This agent and its teammates by callsign, for colouring the names a text mentions. */
+	knownCallsigns(): string[] {
+		return this.self ? [this.self.callsign, ...this.team().map((p) => p.callsign)] : [];
 	}
 
 	/** The task peers see for this agent. */

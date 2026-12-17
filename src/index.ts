@@ -43,7 +43,7 @@ import { createWaiting } from "./waiting.ts";
 
 export default function telecom(pi: ExtensionAPI): void {
 	const rt = new Runtime(pi);
-	registerRenderers(pi);
+	registerRenderers(pi, () => rt.knownCallsigns());
 	const waiting = createWaiting(rt);
 	const inbound = createInbound(rt, waiting);
 	const guard = registerGuard(rt);
