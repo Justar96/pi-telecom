@@ -6,11 +6,6 @@ All notable changes to `@justar_96/pi-telecom`. The format follows
 
 ## [Unreleased]
 
-### Fixed
-
-- An agent waiting for a teammate is woken when a very short run of it ends. One that began and ended
-  between two looks at the team, a second apart, was missed, and the wait went on.
-
 ## [0.12.0] - 2026-12-27
 
 Run `/reload` in every open session after updating: an older one does not know shared and passed-on locks,
@@ -47,6 +42,8 @@ and could take one out of turn.
   arrived during a manual `/compact` never woke the agent.
 - **Locks handed on too early.** After the machine slept, a lock went to the next in line although its
   job was still running.
+- An agent waiting for a teammate is woken when a very short run of it ends. One that began and ended
+  between two looks at the team, a second apart, was missed, and the wait went on.
 - Reading part of a file a peer changed no longer clears the way for overwriting all of it.
 - Two edits to a claimed file in one message: the second went through as if the agent had insisted.
 - A relative claim still guards the worktree its owner was editing after a `/reload`.
