@@ -5,9 +5,10 @@
  */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { afterEach, type TestContext, test } from "node:test";
 import { openTransport, parseEnvelope, parsePresence, type Presence } from "../src/transport.ts";
-import { eventually, makeProject, type Session, session, sleep, stopSessions, withEnv } from "./harness.ts";
+import { eventually, makeProject, type Session, session, sleep, stopSessions } from "./harness.ts";
 
 afterEach(stopSessions);
 
@@ -244,7 +245,8 @@ test("cycles: told, with a wake-up, only once everyone on one has been idle five
 });
 
 test("waits: a teammate whose job still runs has neither finished nor stalled; once it exits, both are news again", async (t) => {
-	withEnv(t, "PI_TELECOM_HEARTBEAT_MS", "20");
+	// Heartbeats come when the clock is moved: a short interval also brings on, within milliseconds,
+	// the reminders and "has not acted on a message" of a session whose model never answers.
 	const time = clock(t);
 	const proj = makeProject("p-waits-job");
 	const a = await session(proj);
@@ -255,8 +257,8 @@ test("waits: a teammate whose job still runs has neither finished nor stalled; o
 	await b.tool({ action: "claim", paths: ["@e2e"], pid: job.pid });
 	await a.tool({ action: "status", message: "waiting for bravo's gate", waitingFor: ["bravo"] });
 	await sleep(100);
-	const finished = () => a.sentOf("telecom-message").filter((m) => /bravo finished its run/.test(m.content));
-	const idle = () => a.sentOf("telecom-message").filter((m) => /bravo has been idle for/.test(m.content));
+	const finished = () => a.sentOf("telecom-message").filter((m) => m.content.startsWith("**📡 bravo finished its run"));
+	const idle = () => a.sentOf("telecom-message").filter((m) => m.content.startsWith("**📡 bravo has been idle for"));
 	// The run that started the gate ends; the gate runs on.
 	await b.settle();
 	await sleep(150);
@@ -265,11 +267,37 @@ test("waits: a teammate whose job still runs has neither finished nor stalled; o
 	await sleep(150);
 	assert.equal(idle().length, 0, "idle while its job runs is not a stall");
 	// The gate exits: bravo holds nothing more, and an idle bravo is a stall like any other.
+	const exited = once(job, "exit");
 	job.kill("SIGKILL");
+	await exited;
+	time.jump(16_000);
 	await eventually(() => assert.equal(published(b)?.claims.length, 0));
 	await eventually(() => assert.equal(idle().length, 1));
+	// Over before alpha looks again: alpha sees bravo idle before it and after it, never busy.
 	await b.prompt("read the gate's result");
-	await sleep(100);
 	await b.settle();
 	await eventually(() => assert.equal(finished().length, 1));
+});
+
+test("waits: a run between two looks counts once, not when it messaged the waiter, and a /reload is none", async () => {
+	const proj = makeProject("p-waits-between");
+	const a = await session(proj);
+	const b = await session(proj);
+	const finished = () => a.sentOf("telecom-message").filter((m) => m.content.startsWith("**📡 bravo finished its run")).length;
+	await a.tool({ action: "status", message: "waiting for bravo", waitingFor: ["bravo"] });
+	await sleep(5);
+	await b.prompt("answer a short question");
+	await b.settle();
+	await eventually(() => assert.equal(finished(), 1));
+	await b.stop("reload");
+	await sleep(5);
+	await b.start("reload");
+	await sleep(150);
+	assert.equal(finished(), 1, "a reload ends no run");
+	await b.prompt("tell alpha what came of it");
+	await b.tool({ action: "send", to: "alpha", message: "the answer is 42" });
+	await b.settle();
+	await eventually(() => assert.equal(messagesFrom(a, "bravo").length, 1));
+	await sleep(150);
+	assert.equal(finished(), 1, "its message said so already");
 });

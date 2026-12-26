@@ -82,8 +82,12 @@ export function createWaiting(rt: Runtime): Waiting {
 	 *  should a rival turn out to have taken it first, the agent goes back to that place. */
 	const fromLine = new Map<string, number>();
 	/** How each teammate this agent waits for looked when last checked: a change is news. `since`:
-	 *  when the wait began; `told`: the stall last pointed out (see `stallNews`). */
-	const seen = new Map<string, { callsign: string; state: Presence["state"]; task: string; since: number; told?: string; busyFrom?: number }>();
+	 *  when the wait began; `told`: the stall last pointed out (see `stallNews`); `at`: when it was
+	 *  checked; `idleSince`: when it had gone idle then. */
+	const seen = new Map<
+		string,
+		{ callsign: string; state: Presence["state"]; task: string; since: number; at: number; told?: string; busyFrom?: number; idleSince?: number }
+	>();
 	/** When each awaited teammate last messaged or answered this agent: a run that ended with a
 	 *  message to this agent needs no second wake-up. */
 	const lastHeard = new Map<string, number>();
@@ -266,6 +270,8 @@ export function createWaiting(rt: Runtime): Waiting {
 				state: peer.state,
 				task: peer.task ?? "",
 				since: before?.since ?? at,
+				at,
+				...(peer.state === "idle" && peer.stateSince !== undefined ? { idleSince: peer.stateSince } : {}),
 				...(before?.told ? { told: before.told } : {}),
 				...(busyFrom !== undefined ? { busyFrom } : {}),
 			};
@@ -280,8 +286,11 @@ export function createWaiting(rt: Runtime): Waiting {
 			// A run that ended with a message to this agent woke it already, with what it said.
 			// Nor is a run's end news while a job it started still runs: the teammate is woken when
 			// the job exits, and that run's end is the one worth waking for.
-			const heardInRun = before.busyFrom !== undefined && (lastHeard.get(id) ?? 0) >= before.busyFrom;
-			if (before.state === "busy" && now.state === "idle" && !heardInRun && !hasLiveJob(peer, at)) {
+			// A run can start and end between two refreshes: the teammate was idle at both, and only the
+			// time it went idle says so. Such a run's messages came after the refresh before it.
+			const between = before.idleSince !== undefined && now.idleSince !== undefined && now.idleSince > before.idleSince;
+			const heardInRun = (lastHeard.get(id) ?? 0) >= (before.busyFrom ?? before.at);
+			if ((before.state === "busy" || between) && now.state === "idle" && !heardInRun && !hasLiveJob(peer, at)) {
 				news.push(`${now.callsign} finished its run${now.task ? ` (task: ${clip(now.task, TASK_SHOWN)})` : ""}`);
 				finished.push(id);
 			}
@@ -459,6 +468,8 @@ export function createWaiting(rt: Runtime): Waiting {
 					state: peer.state,
 					task: peer.task ?? "",
 					since: now,
+					at: now,
+					...(peer.state === "idle" && peer.stateSince !== undefined ? { idleSince: peer.stateSince } : {}),
 					...(peer.state === "busy" ? { busyFrom: peer.stateSince ?? now } : {}),
 				});
 			}

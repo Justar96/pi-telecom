@@ -94,6 +94,9 @@ interface Handoff {
 	blockedOn?: string[];
 	blockedSince?: number;
 	jobs?: Job[];
+	/** Since when it is idle: a reload is no run, and whoever waits for this agent must not take it
+	 *  for the end of one (`waiting.ts`, `wakeDeclared`). */
+	idleSince?: number;
 	/** Recent edits: they say in which checkouts a relative claim binds (`Awareness.checkoutsOf`). */
 	recent?: RecentFile[];
 }
@@ -612,6 +615,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			...(me.queued?.length ? { queued: me.queued } : {}),
 			...(me.blockedOn?.length ? { blockedOn: me.blockedOn, ...(me.blockedSince ? { blockedSince: me.blockedSince } : {}) } : {}),
 			...(me.jobs?.length ? { jobs: me.jobs } : {}),
+			...(me.state === "idle" && me.stateSince !== undefined ? { idleSince: me.stateSince } : {}),
 			recent: me.recent,
 		};
 		rt.transport.writeHandoff(me.id, state);
@@ -715,7 +719,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 				...(lineage.parent ? { parent: lineage.parent } : {}),
 				waitingOn: [],
 				state: "idle",
-				stateSince: now,
+				stateSince: typeof handoff?.idleSince === "number" ? handoff.idleSince : now,
 				claims: handoff?.claims ?? [],
 				recent: Array.isArray(handoff?.recent) ? handoff.recent : [],
 				// A reloaded runtime keeps its seniority, so it never loses its callsign to a newcomer.

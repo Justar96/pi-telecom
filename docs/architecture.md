@@ -248,7 +248,8 @@ The footer is set only when its text changes: every `setStatus` redraws the TUI.
 - **It ends** on a message or answer with `unblocks`, a lock handed over by the awaited holder
   (taking a lock ends the taker's wait on whoever held it), or the teammate leaving. Never by a
   guess: ending a wait because the waiter "got to work" after a message ended real waits.
-- **It wakes** when the teammate finishes a run or leaves (not on a new task: progress reports
+- **It wakes** when the teammate finishes a run (seen busy, then idle, or idle since a later time than
+  before: a run can fall between two refreshes) or leaves (not on a new task: progress reports
   woke waiters for nothing), and once per stall when the teammate has `unreadSince` or stays idle
   `STALE_WAIT_BEATS`. A finished run that messaged the waiter (`lastHeard` after `busyFrom`) wakes
   nothing more. While a job the teammate started still runs (`Claim.pid`, `hasLiveJob`), its run's
