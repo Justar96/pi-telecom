@@ -12,9 +12,9 @@ stopped before it overwrites a change it hasn't read. They can also just talk to
 
 ![Two pi sessions working in one repository: alpha answers bravo's question while bravo gets a change notice with alpha's diff](https://raw.githubusercontent.com/Justar96/pi-telecom/main/docs/images/team.png)
 
-<sub>alpha (Claude Sonnet 5.5) claimed the auth module and made <code>login()</code> async.
-bravo (GPT-6.1 Terra) had read the test that calls it, so it got a change notice with alpha's
-diff; asked to fix the test, it asked alpha first, and alpha's answer arrived as a reply. Captured
+<sub>alpha (Claude Sonnet 5.6) claimed the auth module and made <code>login()</code> async.
+bravo (GPT-6.2 Sol) had read the test that calls it, so it got a change notice with alpha's
+diff; asked to fix the test, it asked alpha first, and the reply said alpha had fixed it already. Captured
 with <code>npm run screenshots</code>.</sub>
 
 ## Install
@@ -72,7 +72,9 @@ edit there. Claims end when they're released, when the session closes, or after 
 edit.
 
 **Take turns.** `@cargo`, `@docker` or any name you like is a lock. If it's taken, the next agent waits
-in line and is woken when it's free.
+in line and is woken when it's free. A lock can be passed to one agent in line, or shared by several.
+
+**Wait without polling.** An agent can end its turn and be woken when a build or a CI run finishes.
 
 **Notice changes.** When a peer edits a file an agent has read, it gets the diff's first lines and a
 reminder to read the file again.
@@ -117,12 +119,12 @@ The defaults are fine for most people. If not, set these before you start pi:
 
 ## Good to know
 
-- Only pi's `edit` and `write` tools are tracked. If an agent changes a file with `sed`, a formatter or
-  `git checkout`, the others aren't told.
+- A file an agent changes with a shell command is tracked when the command names it (`sed -i`, a script
+  in the command). `git checkout`, a generator or a formatter run on a folder can still go unnoticed.
 - By default the guard warns more than it blocks. An agent that insists on editing inside a claim gets
   through on its second try, and the owner hears about it.
 - Telecom only adds to the end of the conversation, so it doesn't break prompt caching. The tool itself
-  costs about 950 cached tokens per session.
+  costs about 1,050 cached tokens per session.
 - Everything stays on your machine. Any process running as your user can write to the shared inbox, so
   treat a peer's message like text from any other model.
 

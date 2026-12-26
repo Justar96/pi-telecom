@@ -365,6 +365,44 @@ try {
 	await Promise.all([leader, worker].map((agent, i) => agent.waitFor(settled, 10_000, repeatOffsets[i])));
 	check("an explicit team task bypasses the automatic wake limit", [leader, worker].every((agent, i) => completed(agent, repeatOffsets[i])));
 
+	// A file a shell command changed is the agent's edit, for its peers as for its own record.
+	await worker.command("/telecom-test run echo changed > shell-note.txt");
+	const shellOffset = worker.records.length;
+	worker.send({ type: "prompt", message: "write the note with a command" });
+	await worker.waitFor(settled, 15_000, shellOffset);
+	const seenOffset = leader.records.length;
+	await leader.command("/telecom");
+	check("a file changed by a shell command shows on a peer's board", Boolean(await leader.waitFor(isNotify(/recently changed: shell-note\.txt/), 10_000, seenOffset).catch(() => null)), leader.notifies().slice(-1)[0]);
+
+	// Between runs, a message that arrives while pi summarizes (a manual /compact) starts a run once
+	// it is done. Sent to pi at once, it was appended and nothing ever read it.
+	const compactProject = join(scratch, "compact");
+	mkdirSync(compactProject);
+	const compacting = startPi("compact-worker", { cwd: compactProject, env, args: taskArgs, noTelecom: true });
+	extra.push(compacting);
+	await compacting.waitFor(isStatus(/telecom/), 30_000);
+	// The second is longer than what a compaction keeps, so it has the first to summarize.
+	for (const message of ["start here", `remember this: ${"words and words ".repeat(8_000)}`]) {
+		const offset = compacting.records.length;
+		compacting.send({ type: "prompt", message });
+		await compacting.waitFor(settled, 15_000, offset);
+	}
+	await compacting.command("/telecom-test hold");
+	const compactOffset = compacting.records.length;
+	const compactId = compacting.send({ type: "compact" });
+	await compacting.waitFor((r) => r.type === "compaction_start", 10_000, compactOffset);
+	sendEnvelope("task-leader", "compact-worker", "sent while you compact");
+	await inboxDrained("compact-worker", 10_000);
+	const early = compacting.records.slice(compactOffset).some((r) => r.type === "compaction_end");
+	await compacting.command("/telecom-test release");
+	await compacting.waitFor(settled, 15_000, compactOffset).catch(() => null);
+	const afterCompact = compacting.records.slice(compactOffset);
+	const compactedAt = afterCompact.findIndex((r) => r.type === "compaction_end");
+	const compacted = afterCompact.find((r) => r.type === "response" && r.id === compactId)?.success === true;
+	const readAt = afterCompact.findIndex((r) => r.type === "message_end" && r.message?.customType === "telecom-message" && /sent while you compact/.test(JSON.stringify(r.message.content)));
+	check("a message sent during a manual compaction starts a run after it", compacted && !early && compactedAt !== -1 && readAt > compactedAt && completed(compacting, compactOffset + readAt),
+		`compacted ${compacted}, ended early ${early}, compacted at ${compactedAt}, read at ${readAt}`);
+
 	await worker.command("/telecom off");
 	await worker.command("/reload");
 	const offOffset = worker.records.length;

@@ -6,7 +6,7 @@
  * reaches: real `read`/`edit`/`write` tool events flowing through the guard, a change notice
  * produced by a real edit, and a full ask → wake → reply → answer-wakes-the-asker round trip.
  *
- *   TELECOM_LIVE_MODEL=<provider>/claude-sonnet-5-5 node scripts/e2e-live.mjs
+ *   TELECOM_LIVE_MODEL=<provider>/claude-sonnet-5-6 node scripts/e2e-live.mjs
  *   (the models are listed in scripts/lab-models.mjs; `npm run e2e:matrix` runs them all)
  *
  * Only this extension is loaded. A model whose provider is itself an extension needs that

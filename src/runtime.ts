@@ -13,16 +13,17 @@ import { Awareness } from "./awareness.ts";
 import { type BoardScope, type BriefState, renderBoard, renderBrief } from "./board.ts";
 import { CALLSIGN_PATTERN } from "./callsign.ts";
 import { readConfig, type TelecomConfig } from "./config.ts";
-import { isResource, sameResource } from "./glob.ts";
+import { claimKey, claimShown, isResource, sameResource } from "./glob.ts";
 import { type Host, hostOf } from "./host.ts";
 import { createAskLedger } from "./ledger.ts";
 import { type LogEntry, type LogKind, TeamLog } from "./log.ts";
-import { callsignsOf } from "./locks.ts";
+import { callsignsOf, HANDING_MS, jobNames } from "./locks.ts";
 import { type PlaceCache, sameRepo } from "./project.ts";
 import { MESSAGE_TYPES, type Paint, PLAIN, type TelecomMessageDetails } from "./render.ts";
 import type { UiHost } from "./term.ts";
 import {
 	byStart,
+	type Claim,
 	type Envelope,
 	isLive,
 	type Presence,
@@ -193,6 +194,13 @@ export class Runtime {
 	/** Why the switchboard could not be reached, for the human and the tool's refusal. */
 	unavailable: string | null = null;
 	lastHeartbeat = 0;
+	/** When this process last woke from a pause (the machine slept): claims that ran out meanwhile
+	 *  are given time to be renewed before anyone takes them (`locks.ts`, `holdsOf`). */
+	awakeSince = Number.NEGATIVE_INFINITY;
+	/** pi is summarizing outside a run (a manual `/compact`, a `/tree` summary; `noteSummarizing`). */
+	private summarizing = false;
+	/** What arrived meanwhile, in order, for `releaseHeld`. */
+	private heldForSummary: Array<{ customType: string; content: string; details: MessageDetails; mode: InjectMode }> = [];
 	/** Consecutive failed writes of our record; the loop writes it again while this is not 0. */
 	presenceFailures = 0;
 	/** The live records as of the last read (`readPeers`), this session's included. Fresh, but a
@@ -232,7 +240,7 @@ export class Runtime {
 	readonly contacts = new Map<string, number>();
 	/** Waits (`sender@blockedSince`) whose "still waiting" line was told (`stillWaitingNote`). */
 	private readonly stillWaitingTold = new Set<string>();
-	/** Who was held back by each of our claims (pattern → peer id → callsign), so a release can tell them. */
+	/** Who was held back by each of our claims (`claimKey` → peer id → callsign), so a release can tell them. */
 	readonly contesters = new Map<string, Map<string, string>>();
 	/** The open `/telecom` panel (TUI only), redrawn on every team refresh like the widget. */
 	panel: { tui: UiHost; component: BoardPanel } | null = null;
@@ -420,7 +428,10 @@ export class Runtime {
 		if (me.state !== state || me.stateSince === undefined) me.stateSince = Date.now();
 		me.state = state;
 		if (state === "idle") this.endSteps();
-		else this.settleIn(me);
+		else {
+			this.summarizing = false;
+			this.settleIn(me);
+		}
 	}
 
 	/**
@@ -527,38 +538,46 @@ export class Runtime {
 
 	// ------------------------------------------------------------------ claims
 
-	/** Drop `patterns` from this agent's claims and tell every peer that was held back by them.
-	 *  `why`, when the agent did not ask for it, goes in the log line. */
-	releaseClaims(me: Presence, patterns: readonly string[], why?: string): string[] {
-		me.claims = me.claims.filter((c) => !patterns.includes(c.pattern));
+	/** Drop `released` from this agent's claims and tell every peer that was held back by them.
+	 *  `why`, when the agent did not ask for it, goes in the log line. `to`: the session in line the
+	 *  locks among them go to next; published with the release, so nobody else takes them between. */
+	releaseClaims(me: Presence, released: readonly Claim[], why?: string, to?: string): string[] {
+		const patterns = released.map((c) => c.pattern);
+		me.claims = me.claims.filter((c) => !released.includes(c));
+		const now = Date.now();
+		const handing = (me.handing ?? []).filter((h) => now - h.at <= HANDING_MS && !patterns.some((p) => sameResource(p, h.pattern)));
+		if (to) handing.push(...patterns.filter(isResource).map((pattern) => ({ pattern, to, at: now })));
+		if (handing.length > 0) me.handing = handing;
+		else delete me.handing;
 		for (const pattern of patterns) this.exitGrace.delete(pattern);
 		this.publish();
-		this.logEntry("release", `released ${patterns.join(", ")}${why ? `: ${why}` : ""}`, patterns);
-		const told = this.tellReleased(me, patterns);
+		this.logEntry("release", `released ${released.map(claimShown).join(", ")}${why ? `: ${why}` : ""}`, patterns);
+		const told = this.tellReleased(me, released);
 		this.updateStatus();
 		return told;
 	}
 
 	/**
-	 * Tell the peers held back by `patterns` that they are free; returns their callsigns. Peers
+	 * Tell the peers held back by `released` that they are free; returns their callsigns. Peers
 	 * queued for a released lock are told too: the first of them takes it at once. Each hears only
 	 * of what it waited for: a lane and its runtime are released in one call, and a peer in line
-	 * for the lane was told the runtime, which it never asked for, was its to work in.
+	 * for the lane was told the runtime, which it never asked for, was its to work in. `expired`: they
+	 * lapsed, which their owner did not choose.
 	 */
-	tellReleased(me: Presence, patterns: readonly string[]): string[] {
-		if (patterns.length === 0) return [];
+	tellReleased(me: Presence, released: readonly Claim[], expired = false): string[] {
+		if (released.length === 0) return [];
 		const waiting = new Map<string, { callsign: string; patterns: string[] }>();
 		const note = (id: string, callsign: string, pattern: string): void => {
 			const entry = waiting.get(id) ?? { callsign, patterns: [] };
 			if (!entry.patterns.includes(pattern)) entry.patterns.push(pattern);
 			waiting.set(id, entry);
 		};
-		for (const pattern of patterns) {
-			for (const [id, callsign] of this.contesters.get(pattern) ?? []) note(id, callsign, pattern);
-			this.contesters.delete(pattern);
+		for (const claim of released) {
+			for (const [id, callsign] of this.contesters.get(claimKey(claim)) ?? []) note(id, callsign, claim.pattern);
+			this.contesters.delete(claimKey(claim));
 		}
 		const peers = this.readPeers();
-		const locks = patterns.filter(isResource);
+		const locks = released.map((c) => c.pattern).filter(isResource);
 		if (locks.length > 0) {
 			for (const peer of this.team(peers)) {
 				for (const lock of locks) if (peer.queued?.some((q) => sameResource(lock, q.pattern))) note(peer.id, peer.callsign, lock);
@@ -567,7 +586,7 @@ export class Runtime {
 		const live = new Set(peers.map((p) => p.id));
 		for (const [id, entry] of waiting) {
 			if (live.has(id)) {
-				this.sendEvent(id, { topic: "claim.released", data: { patterns: entry.patterns } }, `${me.callsign} released ${entry.patterns.join(", ")}`);
+				this.sendEvent(id, { topic: "claim.released", data: { patterns: entry.patterns, ...(expired ? { expired: true } : {}) } }, `${me.callsign} released ${entry.patterns.join(", ")}`);
 			}
 		}
 		return [...waiting.values()].map((w) => w.callsign);
@@ -646,6 +665,10 @@ export class Runtime {
 			}
 			return true;
 		}
+		if (this.summarizing && this.ctx?.isIdle() === false) {
+			this.heldForSummary.push({ customType, content, details, mode });
+			return true;
+		}
 		try {
 			// Steering into a running turn does not spend an idle wake-up or need a limit note.
 			const idle = this.ctx?.isIdle() === true;
@@ -676,7 +699,26 @@ export class Runtime {
 
 	/** Is a run going on? Unknown (no context yet) counts as not busy: deliver rather than hold. */
 	isBusy(): boolean {
-		return this.ctx?.isIdle() === false;
+		return this.ctx?.isIdle() === false && !this.summarizing;
+	}
+
+	/**
+	 * pi starts summarizing (`session_before_compact`, `session_before_tree`). Within a run that is
+	 * part of the run. Between runs pi is not idle either, but no run will read a message: one sent
+	 * then started none, was never missed (`checkWakes`), and a `/tree` left it on the branch it left.
+	 */
+	noteSummarizing(): void {
+		if (this.self?.state === "idle") this.summarizing = true;
+	}
+
+	/** From the tick: deliver what came while pi summarized, once it is done. */
+	releaseHeld(): void {
+		if (this.summarizing && this.ctx?.isIdle() === false) return;
+		this.summarizing = false;
+		if (this.heldForSummary.length === 0) return;
+		const held = this.heldForSummary;
+		this.heldForSummary = [];
+		for (const h of held) this.inject(h.customType, h.content, h.details, h.mode);
 	}
 
 	/**
@@ -732,11 +774,14 @@ export class Runtime {
 		if (this.stillWaitingTold.size >= STILL_WAITING_CAP) this.stillWaitingTold.clear();
 		this.stillWaitingTold.add(key);
 		const names = callsignsOf(me.blockedOn, this.peers, me.id);
-		const rest = callsignsOf(
-			me.blockedOn.filter((id) => id !== fromId),
-			this.peers,
-			me.id,
-		);
+		const rest = [
+			...callsignsOf(
+				me.blockedOn.filter((id) => id !== fromId),
+				this.peers,
+				me.id,
+			),
+			...jobNames(me),
+		];
 		const sender = callsignsOf([fromId], this.peers, me.id)[0];
 		return `\n\n(Still waiting for ${names.join(", ")}. If this is what you waited for from ${sender}, drop the wait: telecom({ action: "status", waitingFor: ${JSON.stringify(rest)} }).)`;
 	}
@@ -768,6 +813,12 @@ export class Runtime {
 	 * the next run, as it is. Deferred messages go the same way, since no run is left to end.
 	 */
 	flushLater(): void {
+		const summarized = this.heldForSummary;
+		this.heldForSummary = [];
+		this.summarizing = false;
+		for (const { customType, content, details } of summarized) {
+			this.step("deliver", () => this.pi.sendMessage({ customType, content, display: true, details }, { deliverAs: "nextTurn" }));
+		}
 		for (const msg of this.takeDeferred()) {
 			try {
 				const { content, details } = this.peerMessage(msg);

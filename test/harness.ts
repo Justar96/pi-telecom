@@ -226,14 +226,30 @@ export class Session {
 	}
 
 	/** A read, the way pi reports it. */
-	async read(path: string): Promise<void> {
+	async read(path: string, lines: { offset?: number; limit?: number } = {}): Promise<void> {
 		const toolCallId = `read-${++this.callCounter}`;
-		await this.fire("tool_call", { toolName: "read", toolCallId, input: { path } });
-		await this.fire("tool_result", { toolName: "read", toolCallId, input: { path }, content: [], isError: false });
+		await this.fire("tool_call", { toolName: "read", toolCallId, input: { path, ...lines } });
+		await this.fire("tool_result", { toolName: "read", toolCallId, input: { path, ...lines }, content: [], isError: false });
 	}
 
-	/** An edit (single replacement) — blocked when the guard says so. */
+	/** The model starts its next turn: it has read the results of the calls before. */
+	async turn(): Promise<void> {
+		await this.fire("turn_start", { turnIndex: 0, timestamp: Date.now() });
+	}
+
+	/** A shell command, the way pi reports it: `run` does to the disk what the command would. */
+	async bash(command: string, run: () => void, isError = false): Promise<{ note?: string }> {
+		await this.turn();
+		const toolCallId = `bash-${++this.callCounter}`;
+		await this.fire("tool_call", { toolName: "bash", toolCallId, input: { command } });
+		run();
+		const result = await this.fire("tool_result", { toolName: "bash", toolCallId, input: { command }, content: [{ type: "text", text: "out" }], isError });
+		return { note: result?.content?.map((c: { text: string }) => c.text).join("\n") };
+	}
+
+	/** An edit (single replacement), in a turn of its own — blocked when the guard says so. */
 	async edit(path: string, oldText: string, newText: string): Promise<{ blocked?: string; note?: string }> {
+		await this.turn();
 		const toolCallId = `edit-${++this.callCounter}`;
 		const input = { path, edits: [{ oldText, newText }] };
 		const call = await this.fire("tool_call", { toolName: "edit", toolCallId, input });
@@ -252,6 +268,7 @@ export class Session {
 	}
 
 	async write(path: string, content: string): Promise<{ blocked?: string; note?: string }> {
+		await this.turn();
 		const toolCallId = `write-${++this.callCounter}`;
 		const input = { path, content };
 		const call = await this.fire("tool_call", { toolName: "write", toolCallId, input });

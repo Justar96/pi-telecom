@@ -15,7 +15,7 @@
 import { UNRESPONSIVE_MS } from "./awareness.ts";
 import { lineOf } from "./family.ts";
 import { claimMatcher, claimShown, claimsOverlap, isResource, laneRelativePattern, sameResource } from "./glob.ts";
-import { callsignsOf, declaredCycles, lineFor, lockLines } from "./locks.ts";
+import { callsignsOf, declaredCycles, jobNames, lineFor, lockLines } from "./locks.ts";
 import { basename } from "node:path";
 import { displayPath, inCheckout, type Lane, laneIn, laneName, type PlaceCache, placeOf, readBranch, sameRepo, workingCheckout } from "./project.ts";
 import type { Presence } from "./transport.ts";
@@ -213,7 +213,8 @@ function describePeer(
 	lines.push(`• ${label(peer, viewer, opts.peers ?? [])} [${state}]${branch}${where}${you}  id ${shortId(peer.id)}`);
 	if (peer.task) lines.push(`    task: ${opts.brief ? briefTask(peer.task) : peer.task}${peer.taskAt ? ` (${ago(peer.taskAt, now)})` : ""}`);
 	// Declared waits and places in line for a lock: what holds this agent up.
-	if (peer.blockedOn?.length) lines.push(`    waiting for: ${callsignsOf(peer.blockedOn, opts.peers ?? [], viewer.id).join(", ")}`);
+	const waits = [...callsignsOf(peer.blockedOn ?? [], opts.peers ?? [], viewer.id), ...jobNames(peer)];
+	if (waits.length > 0) lines.push(`    waiting for: ${waits.join(", ")}`);
 	// Who waits on it, on the board: a teammate many wait on is where the team stalls.
 	if (opts.live) {
 		const waiters = [viewer, ...(opts.peers ?? [])].filter((p) => p.id !== peer.id && (p.blockedOn?.includes(peer.id) || p.waitingOn?.includes(peer.id)));

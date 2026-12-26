@@ -41,6 +41,18 @@ export interface RenderContext<TArgs> {
 	expanded: boolean;
 	isError: boolean;
 	outputPad: number | undefined;
+	/** The key that expands a folded block, as the human bound it. */
+	expandKey: string | undefined;
+}
+
+/**
+ * The key pi's human expands blocks with, from a renderer's context or options (`keyText`, pi since
+ * 1.5). An import of pi's own helper would read another copy of its key bindings.
+ */
+export function expandKeyOf(from: unknown): string | undefined {
+	const { keyText } = (from ?? {}) as { keyText?: (id: string) => unknown };
+	const key = typeof keyText === "function" ? keyText("app.tools.expand") : undefined;
+	return typeof key === "string" && key ? key : undefined;
 }
 
 /**
@@ -60,6 +72,7 @@ export function renderContext<TArgs>(last: unknown, options?: { expanded?: unkno
 			expanded: record.expanded === true,
 			isError: record.isError === true,
 			outputPad: typeof record.outputPad === "number" ? record.outputPad : undefined,
+			expandKey: expandKeyOf(record),
 		};
 	}
 	return {
@@ -68,5 +81,6 @@ export function renderContext<TArgs>(last: unknown, options?: { expanded?: unkno
 		expanded: options?.expanded === true,
 		isError: options?.isError === true,
 		outputPad: undefined,
+		expandKey: undefined,
 	};
 }

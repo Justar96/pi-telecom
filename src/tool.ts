@@ -7,9 +7,9 @@
  * or anything else that varies (AGENTS.md, rule 1). Keep the description short; every session pays
  * for it in tokens.
  */
-import { type JsonValue, StringEnum } from "@earendil-works/pi-ai";
+import type { JsonValue } from "@earendil-works/pi-ai";
 import type { Theme, ThemeColor, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { type Static, Type } from "typebox";
+import { type Static, type TUnsafe, Type } from "typebox";
 import { CALLSIGN_PATTERN } from "./callsign.ts";
 import { MAX_ASK_TIMEOUT_MS } from "./config.ts";
 import { type RenderContext, renderContext } from "./host.ts";
@@ -19,6 +19,7 @@ import {
 	callsignText,
 	dimCalls,
 	childText,
+	type FoldOptions,
 	foldedText,
 	HEADER_COLOR,
 	headText,
@@ -32,6 +33,7 @@ import {
 	tree,
 } from "./render.ts";
 import type { Component } from "./term.ts";
+import { SLOTS_MAX } from "./transport.ts";
 import { clip } from "./util.ts";
 
 const TOOL_NAME = "telecom";
@@ -48,10 +50,15 @@ const FAILED_MARK = " (failed: ";
 const TOOL_ACTIONS = ["board", "send", "ask", "reply", "broadcast", "status", "claim", "release", "log"] as const;
 export type ToolAction = (typeof TOOL_ACTIONS)[number];
 
+/** A string enum as one flat `enum`: some providers reject the `anyOf` a union of literals makes.
+ *  (pi-ai's `StringEnum` builds the same schema, but since pi 1.5 its type is not TypeBox's.) */
+function stringEnum<T extends readonly string[]>(values: T, options: { description: string }): TUnsafe<T[number]> {
+	return Type.Unsafe<T[number]>({ type: "string", enum: [...values], ...options });
+}
+
 const TOOL_PARAMETERS = Type.Object({
-	// StringEnum, not a Union of Literals: Google models reject the anyOf form.
-	action: StringEnum(TOOL_ACTIONS, { description: "What to do." }),
-	to: Type.Optional(Type.String({ description: 'send/ask/reply: callsign, session name or id (as the board shows it). send: several, comma-separated ("alpha, bravo"), each told who else got it.' })),
+	action: stringEnum(TOOL_ACTIONS, { description: "What to do." }),
+	to: Type.Optional(Type.String({ description: 'send/ask/reply: callsign, session name or id (as the board shows it). send: several, comma-separated ("alpha, bravo"), each told who else got it. release: who in line gets the @lock next.' })),
 	message: Type.Optional(Type.String({ description: "The text; for status your task in one line; for claim the reason." })),
 	askId: Type.Optional(Type.String({ description: "reply: the ask's handle (optional if only one is waiting)." })),
 	paths: Type.Optional(
@@ -64,17 +71,20 @@ const TOOL_PARAMETERS = Type.Object({
 	interrupt: Type.Optional(Type.Boolean({ description: "send: false holds it until a busy recipient's current run ends (a request that can wait); an idle one is still woken. Default true." })),
 	timeoutSec: Type.Optional(Type.Number({ description: "ask: seconds until you are told no answer came (default 1800)." })),
 	queue: Type.Optional(Type.Boolean({ description: "claim: false refuses a held @lock instead of waiting in line for it, and takes several @locks all or none (default: wait; you get it, and are woken, when it frees)." })),
+	slots: Type.Optional(
+		Type.Integer({ minimum: 1, maximum: SLOTS_MAX, description: "claim: how many agents may hold the @lock at once, when all of them say so (default 1: you alone)." }),
+	),
 	pid: Type.Optional(
 		Type.Integer({ description: "claim: keep these claims while this process runs (a background build or test); released when it exits. For the next job, claim again with its pid." }),
 	),
 	waitingFor: Type.Optional(
 		Type.Array(Type.String(), {
-			description: "status: callsigns you are blocked on; you are woken when one finishes a run or leaves. Declare once: it lasts until they send a message marked unblocks, or [] clears it.",
+			description: "status: callsigns you are blocked on; you are woken when one finishes a run or leaves. \"pid:48211\": a background process of yours (a build, `gh run watch`); you are woken when it exits. Declare once: it lasts until they send a message marked unblocks, or [] clears it.",
 		}),
 	),
 	unblocks: Type.Optional(Type.Boolean({ description: "send/reply: true when this is what the recipient waits for; it ends their wait on you at once." })),
 	scope: Type.Optional(
-		StringEnum(["project", "machine"] as const, { description: 'board/broadcast: "project" (default) or "machine".' }),
+		stringEnum(["project", "machine"] as const, { description: 'board/broadcast: "project" (default) or "machine".' }),
 	),
 });
 
@@ -140,7 +150,7 @@ export interface StatusDetails {
 	task: "set" | "unchanged" | "read";
 	/** read: the task peers see, if any. */
 	current?: string;
-	/** Whom this agent waits for now. */
+	/** Whom this agent waits for now, and which processes (`pid:48211`). */
 	waitingFor?: string[];
 	/** What the call did to its waits: declared them, kept them over a new task, or cleared them. */
 	waits?: "declared" | "kept" | "cleared";
@@ -239,6 +249,8 @@ export interface ReleaseDetails {
 	leftQueue?: string[];
 	/** Teammates told that what they waited for is free. */
 	told?: string[];
+	/** The teammate in line that gets the locks next, when the call named one. */
+	passedTo?: string;
 	/** The claims this agent still holds. */
 	claims: string[];
 }
@@ -279,7 +291,7 @@ export const TOOL_SPEC = {
 		"board: who works here, on what, their claims and recent changes (scope machine: all projects).",
 		"send: message an agent (to = callsign, or paths = whoever owns them); wakes it if idle; cc = agents who only need to know (never woken). ask: same, expecting an answer, which arrives as a message and wakes you. reply: answer an inbound ask (askId).",
 		"broadcast: tell the whole project (never wakes idle agents); with paths, agents working elsewhere get it at their next prompt. status: set the task peers see (message), and whom you wait for (waitingFor).",
-		'claim: reserve paths/globs so peers stay out (message = why); "@name" (e.g. "@cargo") is a lock on a shared non-file resource. release: give them back (all if paths omitted).',
+		'claim: reserve paths/globs so peers stay out (message = why); "@name" (e.g. "@cargo") is a lock on a shared non-file resource. release: give them back (all if paths omitted; to = who in line gets the lock).',
 		"log: what the team did earlier — broadcasts, tasks, claims, joins (paths: only entries about them).",
 	].join("\n"),
 	promptSnippet: "Coordinate with parallel pi agents: team board, message/ask/reply, broadcast, claim paths",
@@ -287,7 +299,7 @@ export const TOOL_SPEC = {
 		"When 📡 telecom shows other agents in this project: claim an area before a large change and release it after; re-read a file a peer changed before editing it; reply to a peer's ask promptly (they count on it).",
 		"Message peers only for real coordination (requests, handoffs, shared-interface changes) — no acknowledgements; a message wakes an idle recipient for a turn, a `cc` does not.",
 		"Broadcast only what every agent must act on, with `paths` when it is about files. Keep `status` to one line naming your task. `send` results and requests to whoever must act on them; put whoever only needs to know, and progress updates, in `cc`; use `interrupt: false` for a request that can wait until the recipient's run ends.",
-		"To hear when a peer's long job ends, ask them to tell you (the answer wakes you), not a polling loop.",
+		"Never poll or sleep for something that takes long. Your own job or a CI run: start it in the background (`gh run watch` for CI) and set status waitingFor [\"pid:<n>\"], then end your run: its exit wakes you. A peer's job: ask them to tell you.",
 		'Take turns on a shared resource (build, test runner, port) with a lock claim such as "@cargo" (a held one puts you in line, and you are woken when it is yours), and say whom you wait for with status waitingFor, instead of negotiating leases in messages.',
 	],
 	parameters: TOOL_PARAMETERS,
@@ -349,16 +361,16 @@ export const TOOL_SPEC = {
 		const action = context.args?.action;
 		if (action === "board" || action === "log") {
 			const view = action === "board" ? styleBoard(theme, text, [...names, ...boardCallsigns(text)], { title: true }) : styleLog(theme, text);
-			return framed(context, theme, view, edge, expanded ? {} : { foldRows: BOARD_FOLD_ROWS });
+			return framed(context, theme, view, edge, expanded ? {} : { foldRows: BOARD_FOLD_ROWS, expandKey: context.expandKey });
 		}
-		return framed(context, theme, tree(theme, resultBranches(context.args, text, details, names, theme, expanded)), edge, expanded ? {} : { foldRows: RESULT_FOLD_ROWS });
+		return framed(context, theme, tree(theme, resultBranches(context.args, text, details, names, theme, expanded)), edge, expanded ? {} : { foldRows: RESULT_FOLD_ROWS, expandKey: context.expandKey });
 	},
 } satisfies Omit<ToolDefinition<typeof TOOL_PARAMETERS>, "execute">;
 
 // ------------------------------------------------------------------ how a call and its result look
 
 /** The tool's rendering in telecom's panel on pi; bare on omp, which draws its own tinted card. */
-function framed(context: RenderContext<ToolParams>, theme: Theme, text: string | readonly Line[], edge: ThemeColor, opts: { clipped?: ReadonlySet<number>; foldRows?: number } = {}): Component {
+function framed(context: RenderContext<ToolParams>, theme: Theme, text: string | readonly Line[], edge: ThemeColor, opts: FoldOptions = {}): Component {
 	if (context.host === "omp") return foldedText(theme, text, opts);
 	return telecomPanel(theme, text, edge, context.outputPad, opts);
 }
@@ -680,6 +692,7 @@ function releaseRows(details: Record<string, unknown>, asked: readonly string[],
 		const what = release.claims.length === 0 ? "you hold no claims" : `you do not hold ${asked.map((p) => p.toLowerCase()).join(", ")}`;
 		return [{ text: `${theme.fg("success", "✓")} ${say(what)}${theme.fg("muted", " · nothing to release")}` }];
 	}
+	if (release.passedTo) return [done(paint, `${released}, to ${release.passedTo}${left ? `; ${left}` : ""}`)];
 	const told = release.told ?? [];
 	if (told.length > 0) {
 		return [{ text: `${theme.fg("success", "✓")} ${say(released)}${theme.fg("muted", ` · told ${told.join(", ")}, who had been waiting${left ? `; ${left}` : ""}`)}` }];

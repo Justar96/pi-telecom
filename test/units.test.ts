@@ -124,7 +124,8 @@ test("project: git root, branch, canonical and display paths", () => {
 	assert.equal(findProjectRoot(join(dir, "src", "deep")), findProjectRoot(dir));
 	assert.equal(readBranch(dir), "feature/x");
 	const root = findProjectRoot(dir);
-	assert.equal(canonicalPath("@src/a.ts", join(root, "src", "..")), join(root, "src", "a.ts"));
+	assert.equal(canonicalPath(`@${join(root, "src", "a.ts")}`, "/elsewhere"), join(root, "src", "a.ts"), "a mention of an absolute path");
+	assert.equal(canonicalPath("@types/node.d.ts", root), join(root, "@types", "node.d.ts"), "an @ that belongs to the name, as pi's tools read it");
 	assert.equal(canonicalPath("src/new/file.ts", root), join(root, "src", "new", "file.ts"));
 	assert.equal(displayPath(join(root, "src", "a.ts"), root), "src/a.ts");
 	assert.equal(displayPath("/elsewhere/x", root), "/elsewhere/x");

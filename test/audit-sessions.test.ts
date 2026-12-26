@@ -28,14 +28,16 @@ const notice = (min: number, customType: string, content: string): Entry => entr
 const task = (min: number, text: string, explicit = false): Entry =>
 	entry(min, { type: "custom", customType: "telecom-task", data: { task: text, at: T0 + min * 60_000, session: "s1", ...(explicit ? { explicit: true } : {}) } });
 
+const jsonl = (entries: Entry[]): string => `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`;
+
 /** Run the script over `sessions` (one folder, one file each), and remove them after. */
-function audit(sessions: Entry[][]): { status: number | null; out: string } {
+function audit(sessions: Entry[][], args: string[] = []): { status: number | null; out: string } {
 	const dir = mkdtempSync(join(tmpdir(), "audit-"));
 	try {
 		const folder = join(dir, "sessions", "--p--");
 		mkdirSync(folder, { recursive: true });
-		sessions.forEach((entries, i) => writeFileSync(join(folder, `s${i}.jsonl`), `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`));
-		const run = spawnSync(process.execPath, [SCRIPT], { env: { ...process.env, PI_CODING_AGENT_DIR: dir }, encoding: "utf8" });
+		sessions.forEach((entries, i) => writeFileSync(join(folder, `s${i}.jsonl`), jsonl(entries)));
+		const run = spawnSync(process.execPath, [SCRIPT, ...args], { env: { ...process.env, PI_CODING_AGENT_DIR: dir }, encoding: "utf8" });
 		return { status: run.status, out: `${run.stdout}${run.stderr}` };
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -271,6 +273,213 @@ test("audit: paths a model wrote as one string are read as the list of one telec
 		],
 	]);
 	assert.equal(status, 0, out);
+});
+
+const LOCK_WAITS = 'lock waits (from the claim that queued to "is yours now")';
+const claimed = (min: number, id: string, paths: string[], details: Entry): Entry[] => [assistant(min, [call(id, { action: "claim", paths })]), result(min, id, "ok", { ok: true, ...details })];
+const handed = (min: number, lock: string): Entry => notice(min, "telecom-claim", `**📡 ${lock} is yours now (bravo released it)**\n\nRelease when done.`);
+
+test("audit: a lock wait runs from the claim that queued to the handoff, once, and not when the agent left the line", () => {
+	const { status, out } = audit([
+		[
+			{ type: "session", id: "w1", timestamp: new Date(T0).toISOString(), cwd: "/p" },
+			...claimed(0, "l1", ["@cargo", "@db"], { queued: ["@cargo", "@db"] }),
+			// Claimed again while in line: the place, and so the wait, is the first claim's.
+			...claimed(5, "l2", ["@Cargo"], { queued: ["@cargo"] }),
+			notice(10, "telecom-claim", "**📡 @cargo is yours now (bravo released it)**\n**📡 @db is yours now (it was free)**\n\nRelease when done."),
+			...claimed(20, "l3", ["@cargo"], { queued: ["@cargo"] }),
+			handed(22, "@cargo"),
+			// Left the line, then took it from a new claim's line later.
+			...claimed(30, "l4", ["@npm"], { queued: ["@npm"] }),
+			assistant(31, [call("l5", { action: "release", paths: ["@npm"] })]),
+			result(31, "l5", "released", { ok: true }),
+			...claimed(90, "l6", ["@npm"], { queued: ["@npm"] }),
+			handed(90.5, "@npm"),
+			// Never queued for in this session: nothing to measure from.
+			handed(95, "@e2e"),
+		],
+	]);
+	assert.equal(status, 0, out);
+	const lines = sections(out).get(LOCK_WAITS);
+	assert.equal(value(lines, "waits, median, 90th percentile"), "4, 10 min, 10 min");
+	assert.deepEqual(lines?.slice(1).map((l) => l.trim().replace(/\s{2,}/, " ")), ["@cargo 2, 10 min, 10 min", "@db 1, 10 min, 10 min", "@npm 1, 30 s, 30 s"]);
+});
+
+const PYTHON = [
+	"cd ../repo-wt/gone && python3 - <<'EOF'",
+	"from pathlib import Path",
+	"B='src/'",
+	"def sub(p, pairs):",
+	"    s=open(p).read()",
+	"    for a,b in pairs: s=s.replace(a,b)",
+	"    open(p,'w').write(s)",
+	`sub(B+'a.py',[("""open('src/not-a-write.py','w')""","y")])`,
+	"p='src/b.py'; s=open(p).read()",
+	"open(p,'w').write(s)",
+	"p=Path('src')/'c.py'",
+	"p.write_text('x')",
+	"for f, old in [('src/d.py','1'),('src/e.py','2')]:",
+	"    open(f, mode='w').write(old)",
+	"open(compute(),'w')",
+	"open('/tmp/scratch.txt','w')",
+	"EOF",
+	"sed -n 1,5p src/b.py > /tmp/out.txt",
+].join("\n");
+
+test("audit: files written through a shell, beside edit and write, and the claims that expired over them", () => {
+	const bash = (min: number, id: string, command: string, name = "bash"): Entry[] => [assistant(min, [call(id, { command }, name)]), result(min, id, "", {}, false, name)];
+	const { status, out } = audit([
+		[
+			// oh-my-pi writes a title before the session.
+			{ type: "title", title: "t" },
+			{ type: "session", id: "x1", timestamp: new Date(T0).toISOString(), cwd: "/no-such-home/u/repo" },
+			...claimed(0, "x0", ["src/old.ts", "src/**", "docs", "lib/*.ts", "web/a.ts"], {}),
+			// An hour too early to have kept a claim alive.
+			...bash(1, "x1", "sed -i 's/a/b/' web/a.ts"),
+			assistant(100, [
+				call("x2", { path: "docs/a.md", edits: [] }, "edit"),
+				call("x3", { path: "/no-such-home/u/repo/docs/b.md", content: "" }, "write"),
+				call("x4", { path: "docs/refused.md", edits: [] }, "edit"),
+				call("x5", { input: "@@:open docs/c.md\n@@:find\na\n@@:rep\nb\n@@:open docs/d.md\n" }, "edit"),
+				call("x6", { path: "/no-such-home/u/notes.md", content: "" }, "write"),
+			]),
+			result(100, "x4", "held", {}, true, "edit"),
+			// The first in a worktree since deleted. Left out: a commit message, /tmp, another machine.
+			...bash(101, "x7", "cd /no-such-home/u/repo/.claude/worktrees/w1 && sed -i.bak -e 's/;/&&/' 'lib/x.ts' && for f in one two; do sed -i \"s/$f/x/\" lib/$f.txt; done"),
+			...bash(102, "x8", "F=lib/run.sh\ncat > $F <<'E'\nsed -i s/a/b/ not/run.ts\ncat > nested.txt <<F\nE\ncat <<E | tee lib/log.txt >/dev/null\nhi\nE\ngit commit -F - <<E\nfix: a > b\nE\ncat > /tmp/x.sh <<E\nE\nssh host 'sed -i s/a/b/ etc.conf'"),
+			...bash(103, "x9", "cat > notes.txt <<E\nE\ncat > .git/MSG <<E\nE"),
+			...bash(104, "x10", PYTHON),
+			// It stopped on its assert: nothing was written.
+			assistant(105, [call("x11", { command: "python3 -c \"assert False; open('src/z.py','w')\"" }, "bash")]),
+			result(105, "x11", 'Traceback (most recent call last):\n  File "<string>", line 1, in <module>\nAssertionError', {}, true, "bash"),
+			// Two files in one variable; one given to the script; one in the home folder, outside any checkout.
+			...bash(106, "x14", "F='gen/a.ts gen/b.ts'; sed -i s/a/b/ $F; python3 - gen/c.ts <<'E'\nimport os,sys\np=sys.argv[1]\nopen(p,'w')\nopen(os.path.expanduser('~/no-such-dir/x.md'),'w')\nE"),
+			...bash(106, "x12", "Set-Location sub; Set-Content -Path 'win\\a.txt' -Value 'x'", "powershell"),
+			assistant(107, [call("x13", { code: 'await tools.bash({ command: "sed -i s/a/b/ cm/a.ts" }); await tools.write({ path: "cm/b.ts", content: x });' }, "codemode")]),
+			notice(130, "telecom-claim", "**📡 6 claims expired**\n\nNo edits inside them for 120 minutes, so peers may work there now. Expired: src/{a,b}.py, docs, lib/*.ts, web/a.ts, .claude/worktrees (in repo), src/cut-sh…. Claim again if you still need them."),
+		],
+	]);
+	assert.equal(status, 0, out);
+	const lines = sections(out).get("shell edits (an estimate, read from the text of each command)");
+	assert.equal(value(lines, "shell: sed, perl -i / python / heredoc / PowerShell"), "7 / 6 / 3 / 1", out);
+	assert.equal(value(lines, "files written in a repository: edit or write / shell"), "5 / 17 (77% shell)");
+	assert.equal(value(lines, "shell writes to a path the command does not spell out"), "1 (anywhere, not counted above)");
+	// src/a.py in the deleted worktree and lib/x.ts; docs only by edit, web/a.ts 129 min before.
+	assert.equal(value(lines, "path claims expired, a shell wrote inside in the 2 h before"), "5, 2 (40%)");
+});
+
+test("audit: cc on an ask or a reply and too many recipients are refusals of their own", () => {
+	const refusal = (id: string, args: Record<string, unknown>, text: string): Entry[] => [assistant(1, [call(id, args)]), result(1, id, `telecom: ${text}`, { ok: false }, true)];
+	const { status, out } = audit([
+		[
+			{ type: "session", id: "r1", timestamp: new Date(T0).toISOString(), cwd: "/p" },
+			...refusal("r1", { action: "ask", to: "bravo", cc: "charlie" }, "`cc` goes with send: an ask's answer comes back to you alone. Nothing was sent."),
+			...refusal("r2", { action: "reply", cc: "charlie" }, "`cc` goes with send: a reply goes to whom asked. Nothing was sent."),
+			...refusal("r3", { action: "reply", cc: "charlie" }, "`cc` goes with send and ask: a reply goes to whom asked. Nothing was sent."),
+			...refusal("r4", { action: "send", to: "a", cc: "b" }, "`to` and `cc` name 9 agents, and one message goes to at most 8. Nothing was sent."),
+			...refusal("r5", { action: "send", to: "a" }, "something else"),
+		],
+	]);
+	assert.equal(status, 0, out);
+	const lines = sections(out).get("calls");
+	assert.equal(value(lines, "ask: with cc (refused before 0.11)"), "1");
+	assert.equal(value(lines, "reply: with cc"), "2");
+	assert.equal(value(lines, "too many recipients"), "1");
+	assert.equal(value(lines, "send: other"), "1");
+});
+
+test("audit: waits for a process are counted apart from teammates, as are direct handoffs and slots", () => {
+	const ok = (min: number, id: string, args: Record<string, unknown>): Entry[] => [assistant(min, [call(id, args)]), result(min, id, "ok", { ok: true })];
+	const { status, out } = audit([
+		[
+			{ type: "session", id: "q1", timestamp: new Date(T0).toISOString(), cwd: "/p" },
+			...ok(1, "q1", { action: "status", waitingFor: ["bravo"] }),
+			// The same teammate, with a process: no new set of teammates.
+			...ok(2, "q2", { action: "status", waitingFor: ["pid:48211", "bravo"] }),
+			// A process alone declares no wait on a teammate, and clears none by hand.
+			...ok(3, "q3", { action: "status", waitingFor: ["pid:48211"] }),
+			...ok(4, "q4", { action: "status", waitingFor: [] }),
+			...ok(5, "q5", { action: "release", paths: ["@cargo"], to: "bravo" }),
+			...ok(6, "q6", { action: "claim", paths: ["@e2e"], slots: 2 }),
+			...ok(7, "q7", { action: "claim", paths: ["@e2e"] }),
+		],
+	]);
+	assert.equal(status, 0, out);
+	const waits = sections(out).get("declared waits");
+	assert.equal(value(waits, "status calls declaring a wait (waitingFor), sessions"), "2, 1");
+	assert.equal(value(waits, "naming a set unlike the session's previous declaration"), "1");
+	assert.equal(value(waits, "status calls clearing waits (waitingFor: [])"), "1");
+	assert.equal(value(waits, "status calls waiting for a process (pid:…), refused"), "2, 0");
+	assert.equal(value(waits, "naming teammates too (counted above as well)"), "1");
+	const locks = sections(out).get("locks (claims naming an @lock)");
+	assert.equal(value(locks, "release calls handing a lock over (to), refused"), "1, 0");
+	assert.equal(value(locks, "claim calls with slots, refused"), "1, 0");
+});
+
+test("audit: --since and --until count only their period, read with what came before it", () => {
+	const DAY = 24 * 60;
+	const days: Entry[] = [
+		{ type: "session", id: "d1", timestamp: new Date(T0).toISOString(), cwd: "/no-such-home/u/repo" },
+		assistant(1, [call("d1", { action: "status", waitingFor: ["bravo"] })]),
+		result(1, "d1", "ok", { ok: true }),
+		...claimed(DAY - 610, "d2", ["@cargo"], { queued: ["@cargo"] }),
+		// Midnight UTC, 21 November: ten hours short of a day after T0.
+		handed(DAY - 590, "@cargo"),
+		assistant(DAY, [call("d3", { action: "status", waitingFor: ["bravo"] })]),
+		result(DAY, "d3", "ok", { ok: true }),
+		assistant(DAY, [call("d4", { path: "a.ts", edits: [] }, "edit")]),
+		assistant(2 * DAY, [call("d5", { action: "status", waitingFor: ["charlie"] })]),
+		result(2 * DAY, "d5", "ok", { ok: true }),
+	];
+	const { status, out } = audit([days], ["--until", "2026-11-22", "p", "--since=2026-11-21"]);
+	assert.equal(status, 0, out);
+	assert.match(out, /^telecom in 1 session\(s\) matching "p" since 2026-11-21 until 2026-11-22: 1 from /);
+	const report = sections(out);
+	assert.equal(value(report.get("calls"), "telecom calls"), "1");
+	// Bravo was already waited for: the declaration in the period names no new set.
+	assert.equal(value(report.get("declared waits"), "status calls declaring a wait (waitingFor), sessions"), "1, 1");
+	assert.equal(value(report.get("declared waits"), "naming a set unlike the session's previous declaration"), "0");
+	assert.equal(value(report.get("locks (claims naming an @lock)"), "claim calls, lock items, sessions"), "0, 0, 0");
+	assert.equal(value(report.get(LOCK_WAITS), "waits, median, 90th percentile"), "1, 20 min, 20 min");
+	assert.equal(value(report.get("shell edits (an estimate, read from the text of each command)"), "files written in a repository: edit or write / shell"), "1 / 0 (0% shell)");
+	// A full time is taken too, and the end is left out.
+	assert.equal(value(sections(audit([days], ["--until", "2026-11-21T10:00:00Z"]).out).get("calls"), "telecom calls"), "2");
+	assert.equal(audit([days], ["--since", "2026-12-01"]).status, 2);
+});
+
+test("audit: a flag it does not know, or a date that is none, prints the usage and exits 2", () => {
+	for (const args of [["--from", "2026-11-20"], ["--since"], ["--since", "yesterday"], ["--until", "2026-02-30"], ["--since", "2026-11-22", "--until", "2026-11-21"], ["a", "b"]]) {
+		const { status, out } = audit([session], args);
+		assert.equal(status, 2, args.join(" "));
+		assert.match(out, /^usage: /, args.join(" "));
+		assert.doesNotMatch(out, /telecom calls/);
+	}
+});
+
+test("audit: without PI_CODING_AGENT_DIR both hosts' sessions are read, and a missing one is no error", () => {
+	const home = mkdtempSync(join(tmpdir(), "audit-home-"));
+	try {
+		const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home };
+		delete env.PI_CODING_AGENT_DIR;
+		const run = (): string => {
+			const done = spawnSync(process.execPath, [SCRIPT], { env, encoding: "utf8" });
+			assert.equal(done.status, 0, done.stderr);
+			assert.equal(done.stderr, "");
+			return done.stdout;
+		};
+		// oh-my-pi keeps a session's subagents beside it, in a folder of its name.
+		const omp = join(home, ".omp", "agent", "sessions", "-p");
+		mkdirSync(join(omp, "s0"), { recursive: true });
+		writeFileSync(join(omp, "s0.jsonl"), jsonl([{ type: "title", title: "t" }, ...session]));
+		writeFileSync(join(omp, "s0", "Worker.jsonl"), jsonl(session));
+		assert.match(run(), /^telecom in 2 session\(s\): 0 from pi \(.*\), 2 from oh-my-pi \(/);
+		const pi = join(home, ".pi", "agent", "sessions", "--p--");
+		mkdirSync(pi, { recursive: true });
+		writeFileSync(join(pi, "s0.jsonl"), jsonl(session));
+		assert.match(run(), /^telecom in 3 session\(s\): 1 from pi \(.*\), 2 from oh-my-pi \(/);
+	} finally {
+		rmSync(home, { recursive: true, force: true });
+	}
 });
 
 test("audit: no session with a telecom call is a missing precondition (exit 2)", () => {

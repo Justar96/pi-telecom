@@ -713,7 +713,7 @@ test("PI_TELECOM_MAX_WAKES=0: peer messages never start a turn, asks still do", 
 
 // ---------------------------------------------------------------- pi extension best practices
 
-test("tool schema: string enums are flat (Google-compatible), hints and output schema declared", async () => {
+test("tool schema: string enums are flat, hints and output schema declared", async () => {
 	const proj = makeProject("p-schema");
 	const a = await session(proj);
 	const tool = a.tools.get("telecom") as unknown as {
@@ -722,7 +722,7 @@ test("tool schema: string enums are flat (Google-compatible), hints and output s
 		outputSchema: { properties: Record<string, unknown> };
 	};
 	const action = tool.parameters.properties.action;
-	assert.equal(action.anyOf, undefined, "no anyOf: Google rejects unions of literals");
+	assert.equal(action.anyOf, undefined, "no anyOf: some providers reject unions of literals");
 	assert.deepEqual(action.enum, ["board", "send", "ask", "reply", "broadcast", "status", "claim", "release", "log"]);
 	assert.equal(tool.parameters.properties.scope.anyOf, undefined);
 	assert.deepEqual(tool.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false });

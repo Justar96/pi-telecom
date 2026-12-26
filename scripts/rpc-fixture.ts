@@ -14,6 +14,8 @@ export default function rpcFixture(pi: ExtensionAPI): void {
 	let holdNext = false;
 	// The next request asks for a three-second tool call, so a run has a step to be steered into.
 	let toolNext = false;
+	/** The command that call runs instead, when one was given. */
+	let toolCommand: string | undefined;
 	// One draft from an earlier extension, to check that telecom composes the boundary.
 	let boundaryNext = false;
 	let release: (() => void) | undefined;
@@ -51,7 +53,8 @@ export default function rpcFixture(pi: ExtensionAPI): void {
 			if (toolNext) {
 				toolNext = false;
 				response.stopReason = "toolUse";
-				response.content = [{ type: "toolCall", id: "fixture-tool", name: "bash", arguments: { command: 'node -e "setTimeout(function(){},3000)"' } }];
+				response.content = [{ type: "toolCall", id: "fixture-tool", name: "bash", arguments: { command: toolCommand ?? 'node -e "setTimeout(function(){},3000)"' } }];
+				toolCommand = undefined;
 				queueMicrotask(() => {
 					stream.push({ type: "done", reason: "toolUse", message: response });
 					stream.end();
@@ -83,6 +86,10 @@ export default function rpcFixture(pi: ExtensionAPI): void {
 		handler: async (args) => {
 			if (args.trim() === "hold") holdNext = true;
 			if (args.trim() === "tool") toolNext = true;
+			if (args.startsWith("run ")) {
+				toolNext = true;
+				toolCommand = args.slice("run ".length);
+			}
 			if (args.trim() === "boundary") boundaryNext = true;
 			if (args.trim() === "release") release?.();
 		},

@@ -12,6 +12,7 @@ import { blockedOnMe, lineOf, parentOf } from "./family.ts";
 import {
 	absolutePattern,
 	canonicalPattern,
+	claimKey,
 	claimShown,
 	claimsOverlap,
 	coversCheckout,
@@ -26,7 +27,7 @@ import {
 } from "./glob.ts";
 import type { InboundAsk } from "./ledger.ts";
 import { broadcastText, entryTouches, LOG_SHOWN, renderLog } from "./log.ts";
-import { callsignsOf, holdsOf, lineFor } from "./locks.ts";
+import { callsignsOf, fitsBeside, holdsOf, jobNames, lineFor, nextInLine } from "./locks.ts";
 import { displayPath, isWithin, laneIn, laneName, workingCheckout } from "./project.ts";
 import { OFF_TEXT, type Runtime } from "./runtime.ts";
 import {
@@ -52,7 +53,7 @@ import {
 	type ToolParams,
 	type ToolResult,
 } from "./tool.ts";
-import { BLOCKED_CAP, type Claim, CLAIMS_CAP, type Envelope, GROUP_CAP, jobRuns, type Presence, QUEUED_CAP, readStartTicks, type Transport } from "./transport.ts";
+import { BLOCKED_CAP, type Claim, CLAIMS_CAP, type Envelope, GROUP_CAP, type Job, jobRuns, JOBS_CAP, type Presence, QUEUED_CAP, readStartTicks, type Transport } from "./transport.ts";
 import { ago, clip, setBounded, withoutSelfName } from "./util.ts";
 import type { Waiting } from "./waiting.ts";
 
@@ -65,6 +66,8 @@ const HOME_RELATIVE = /^~(?:[\\/]|$)/;
 const NEGATED = /^!/;
 /** Peers remembered by when this agent last ended their wait, or answered them (`unblockedAt`, `answeredAt`). */
 const SENT_CAP = 64;
+/** A process in `waitingFor`: `pid:48211`. */
+const JOB_NAME = /^pid:\s*(\d+)$/i;
 /** A claim refused again for the same conflicts within this window is a blind retry. */
 const CLAIM_RETRY_WINDOW_MS = 10 * 60_000;
 /**
@@ -95,6 +98,7 @@ interface Scoped {
 
 /** A peer's claim that holds back one of this agent's. */
 interface Conflict {
+	/** This agent's claim, by key (`claimKey`). */
 	mine: string;
 	/** This agent named the checkout its claim binds in. */
 	scoped: boolean;
@@ -184,10 +188,11 @@ function holderState(peer: Presence, now: number): string {
 
 /** What a claim asked for, sorted before any check (`sortClaim`). */
 interface ClaimRequest {
-	/** `@name` lock keys and path patterns as stored, in the order asked, without repeats. */
+	/** What is asked for, by key (`claimKey`: a lock's name, a path as stored with the checkout it
+	 *  names), in the order asked, without repeats. */
 	patterns: string[];
-	/** Each path claim's checkout, when it names one. */
-	scopes: Map<string, string>;
+	/** The path claims that name a checkout, by key. */
+	scopes: Map<string, Scoped>;
 	/** Refused as written: an outside path over a checkout, a path through a name with glob syntax,
 	 *  a malformed lock name, a `!` pattern. */
 	wide: string[];
@@ -278,9 +283,9 @@ function processTie(asked: number | undefined, now: number): ProcessTie {
 	return { asked, pid, tied, ended };
 }
 
-/** The process a claim of `me` on `pattern` lasts for, if any. */
-function claimPid(me: Presence, pattern: string): number | undefined {
-	return me.claims.find((c) => c.pattern === pattern)?.pid;
+/** The process the claim of `me` with this key lasts for, if any. */
+function claimPid(me: Presence, key: string): number | undefined {
+	return me.claims.find((c) => claimKey(c) === key)?.pid;
 }
 
 /** Why the patterns refused as written were not claimed: a line per reason. */
@@ -312,8 +317,8 @@ function noQueueRefusal({ held, busy, leftFree }: LockCheck): string {
  * it would bind nobody (`transport.ts`). Locks first, since a path that does not fit can be claimed
  * as part of a folder.
  */
-function fitClaims(me: Presence, patterns: readonly string[], locks: readonly string[], paths: readonly string[]): Fit {
-	const others = me.claims.filter((c) => !patterns.includes(c.pattern)).length;
+function fitClaims(me: Presence, replaced: ReadonlySet<Claim>, locks: readonly string[], paths: readonly string[]): Fit {
+	const others = me.claims.filter((c) => !replaced.has(c)).length;
 	let room = CLAIMS_CAP - others;
 	const fits = (): boolean => room-- > 0;
 	const grantedLocks = locks.filter(fits);
@@ -414,7 +419,8 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 	function statusAction({ me, params, message }: ActionCall): ToolResult {
 		const declaring = params.waitingFor !== undefined;
 		if (!message && !declaring) {
-			const names = me.blockedOn?.length ? callsignsOf(me.blockedOn, rt.readPeers(), me.id) : null;
+			const waited = [...(me.blockedOn?.length ? callsignsOf(me.blockedOn, rt.readPeers(), me.id) : []), ...jobNames(me)];
+			const names = waited.length > 0 ? waited : null;
 			const waits = names ? `; waiting for ${names.join(", ")}` : "";
 			return ok<StatusDetails>(`your task as peers see it: ${me.task ?? "(none)"}${waits}`, {
 				task: "read",
@@ -424,7 +430,17 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		}
 		const peers = rt.readPeers();
 		const ids: string[] = [];
+		const jobs: Job[] = [];
 		for (const name of (params.waitingFor ?? []).map((w) => w.trim()).filter(Boolean)) {
+			const job = JOB_NAME.exec(name);
+			if (job) {
+				const pid = Number(job[1]);
+				if (jobs.some((j) => j.pid === pid)) continue;
+				if (!jobRuns(pid, null)) return fail(`waitingFor: process ${pid} is not running, so its exit would never wake you: it has finished, or this is not its pid. Read its result now. Nothing was changed.`);
+				const pidStart = readStartTicks(pid);
+				jobs.push(me.jobs?.find((j) => j.pid === pid) ?? { pid, ...(pidStart ? { pidStart } : {}), since: Date.now() });
+				continue;
+			}
 			const target = resolveTarget(name, me, peers);
 			if (!target.ok) return fail(`waitingFor: ${target.reason} Nothing was changed.`);
 			if (!ids.includes(target.peer.id)) ids.push(target.peer.id);
@@ -432,7 +448,8 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		if (ids.length > BLOCKED_CAP) {
 			return fail(`waitingFor names ${ids.length} agents, and at most ${BLOCKED_CAP} are kept. Name the ones you are blocked on right now. Nothing was changed.`);
 		}
-		const waited = (me.blockedOn?.length ?? 0) > 0;
+		if (jobs.length > JOBS_CAP) return fail(`waitingFor names ${jobs.length} processes, and at most ${JOBS_CAP} are kept. Wait for one script that runs them all. Nothing was changed.`);
+		const waited = (me.blockedOn?.length ?? 0) > 0 || (me.jobs?.length ?? 0) > 0;
 		if (message) rt.setTask(me, message, true);
 		const cut = message !== "" && me.task !== message;
 		if (declaring) {
@@ -445,29 +462,31 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 				delete me.blockedOn;
 				delete me.blockedSince;
 			}
+			if (jobs.length > 0) me.jobs = jobs;
+			else delete me.jobs;
 		}
 		// Declaring resets the stall timers: only when the agent says something about its waits. A
 		// wait on this agent that it ended since (`unblocks`) closes no cycle.
 		const cycle = declaring ? waiting.declare(withoutEnded(me, peers, "unblocked")) : null;
 		rt.publish();
 		const kept = me.blockedOn ?? [];
-		const names = callsignsOf(kept, peers, me.id);
+		const names = [...callsignsOf(kept, peers, me.id), ...jobNames(me)];
 		// The task is not said back: the agent just wrote it, and over a day the echo was most of
 		// what `status` returned. Only when peers see less than it wrote, and then as what they
 		// see, not as a correction: told it was cut, a model sends the status again.
 		const task = message ? `status set${cut ? ` — peers see: ${me.task}` : ""}` : "task unchanged";
 		// How a wait works is explained once per context (`Runtime.firstTime`), like the rest below.
 		const waits = declaring
-			? ids.length > 0
+			? names.length > 0
 				? ` · waiting for ${names.join(", ")}${
-						rt.firstTime("wait")
+						ids.length > 0 && rt.firstTime("wait")
 							? ". You are woken when one of them finishes a run or leaves. The wait lasts until one sends you a message that unblocks you, or you clear it with waitingFor: []; status keeps it."
 							: ""
-					}`
+					}${jobs.length > 0 && rt.firstTime("wait-pid") ? `${ids.length > 0 ? "" : "."} You are woken when a process exits, so end your run rather than poll it. Your claims stay yours meanwhile.` : ""}`
 				: waited
 					? " · no longer waiting for anyone"
 					: ""
-			: kept.length > 0 && message
+			: names.length > 0 && message
 				? ` · still waiting for ${names.join(", ")}`
 				: "";
 		// A new task wakes no one: whoever waits on this agent hears it is done from a message.
@@ -483,10 +502,10 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 					}`
 				: "";
 		// What the wait clause above said, as a fact.
-		const waitsDone = declaring ? (ids.length > 0 ? "declared" : waited ? "cleared" : undefined) : kept.length > 0 && message ? "kept" : undefined;
+		const waitsDone = declaring ? (names.length > 0 ? "declared" : waited ? "cleared" : undefined) : names.length > 0 && message ? "kept" : undefined;
 		return ok<StatusDetails>(`${task}${waits}${waitedOn}${cycle ? `\n${cycle.text}` : ""}`, {
 			task: message ? "set" : "unchanged",
-			...(kept.length > 0 ? { waitingFor: names } : {}),
+			...(names.length > 0 ? { waitingFor: names } : {}),
 			...(waitsDone ? { waits: waitsDone } : {}),
 			...(waitedOn ? { waiters: waiters.map((p) => p.callsign) } : {}),
 			...(cycle ? { cycle: cycle.cycle } : {}),
@@ -858,7 +877,7 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 						// Outside the repository there is one copy, and no lanes: two claims there that
 						// overlap always conflict. An outside claim never overlaps one inside.
 						if (pattern === null && relative === null && claimsOverlap(mine.pattern, theirs.pattern, me.projectRoot)) {
-							conflicts.push({ mine: mine.pattern, scoped: true, relative: mine.pattern, owner: peer, theirs: theirs.pattern, shown });
+							conflicts.push({ mine: claimKey(mine), scoped: true, relative: mine.pattern, owner: peer, theirs: theirs.pattern, shown });
 						}
 						continue;
 					}
@@ -876,7 +895,7 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 							...(theirs.note ? { note: theirs.note } : {}),
 							lane: laneName(laneIn(theirs.checkout ?? workingCheckout(peer), peer)),
 						});
-					} else conflicts.push({ mine: mine.pattern, scoped: mine.checkout !== undefined, relative, owner: peer, theirs: theirs.pattern, ...(theirs.checkout ? { theirsIn: theirs.checkout } : {}), shown });
+					} else conflicts.push({ mine: claimKey(mine), scoped: mine.checkout !== undefined, relative, owner: peer, theirs: theirs.pattern, ...(theirs.checkout ? { theirsIn: theirs.checkout } : {}), shown });
 				}
 			}
 		}
@@ -893,9 +912,15 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 	 */
 	function claimPattern(me: Presence, pattern: string): Scoped {
 		// `~/x` is no path of the checkout, though it reads as a relative one.
-		if (!HOME_RELATIVE.test(pattern.trim()) && isWithin(absolutePattern(pattern, me.projectRoot), me.projectRoot)) return { pattern };
+		const written = absolutePattern(pattern, me.projectRoot);
 		// Resolved as the guard resolves the paths it checks: a symlink or `~` names the same files.
 		const path = canonicalPattern(pattern, me.projectRoot);
+		if (!HOME_RELATIVE.test(pattern.trim()) && isWithin(written, me.projectRoot)) {
+			// Through a symlink inside the checkout, no edit has the path as written: it is claimed as
+			// what it leads to. Any other pattern is kept as the agent wrote it.
+			if (absolutePattern(path, me.projectRoot) === written) return { pattern };
+			if (isWithin(path, me.projectRoot)) return { pattern: displayPath(path, me.projectRoot) };
+		}
 		// A worktree named whole is that checkout. `placeOf` places a path by the folder it lies
 		// in, which for a worktree's own folder is whatever holds it: outside the repository, so
 		// the claim was refused as one over a checkout. Asked about a path inside it instead.
@@ -955,7 +980,7 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 	 * as with paths, and unlike a path claim a lock binds across lanes), or free with others in line
 	 * before this agent (they take it within a moment; claiming it would jump the line).
 	 */
-	function lockConflicts(me: Presence, names: readonly string[], now: number): Map<string, LockBlock> {
+	function lockConflicts(me: Presence, names: readonly string[], slots: number | undefined, now: number): Map<string, LockBlock> {
 		const conflicts = new Map<string, LockBlock>();
 		if (names.length === 0) return conflicts;
 		const rivals = lockRivals(me);
@@ -963,20 +988,21 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 			// A lock this agent holds is its own to claim again, whoever is in line for it: a holder
 			// renewing it (for its next job) was told the lock was free and the first waiter's.
 			if (me.claims.some((c) => c.expiresAt > now && sameResource(c.pattern, name))) continue;
-			const hold = holdsOf(name, rivals, now)[0];
-			if (hold) {
+			const holds = holdsOf(name, rivals, now, rt.awakeSince);
+			const hold = holds[0];
+			if (hold && !fitsBeside(slots, holds)) {
 				const { peer, claim } = hold;
+				const beside = holds.length > 1 ? ` and ${holds.slice(1).map((h) => h.peer.callsign).join(", ")}` : "";
 				conflicts.set(name, {
 					by: peer.callsign,
 					held: true,
-					text: `held by ${peer.callsign} since ${ago(claim.since, now)} (${holderState(peer, now)})${claim.note ? ` — ${claim.note}` : ""}`,
+					text: `held by ${peer.callsign}${beside} since ${ago(claim.since, now)} (${holderState(peer, now)})${claim.note ? ` — ${claim.note}` : ""}`,
 				});
 				continue;
 			}
-			const line = lineFor(name, [me, ...rivals]).filter((w) => w.peer.id === me.id || now - w.peer.heartbeatAt <= UNRESPONSIVE_MS);
-			const first = line[0];
+			const first = nextInLine(name, [me, ...rivals], me.id, now);
 			if (first && first.peer.id !== me.id) {
-				conflicts.set(name, { by: first.peer.callsign, held: false, text: `free, but ${first.peer.callsign} is first in line for it and takes it now` });
+				conflicts.set(name, { by: first.peer.callsign, held: false, text: `${hold ? `shared by ${holds.map((h) => h.peer.callsign).join(", ")} with room for more` : "free"}, but ${first.peer.callsign} is first in line for it and takes it now` });
 			}
 		}
 		return conflicts;
@@ -998,19 +1024,21 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		me: Presence,
 		names: readonly string[],
 		conflicts: ReadonlyMap<string, LockBlock>,
+		slots: number | undefined,
 		now: number,
 	): { queued: string[]; full: string[]; text: string[] } {
 		const queued: string[] = [];
 		const full: string[] = [];
 		const line = me.queued ?? [];
 		for (const name of names) {
-			if (!line.some((q) => sameResource(q.pattern, name))) {
+			const place = line.find((q) => sameResource(q.pattern, name));
+			if (!place) {
 				if (line.length >= QUEUED_CAP) {
 					full.push(name);
 					continue;
 				}
-				line.push({ pattern: name, since: now });
-			}
+				line.push({ pattern: name, since: now, ...(slots ? { slots } : {}) });
+			} else if (slots) place.slots = slots;
 			queued.push(name);
 		}
 		if (line.length > 0) me.queued = line;
@@ -1051,9 +1079,9 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 			// An outside claim over a checkout would hold back edits in it that its claims govern.
 			if (outside && [...checkouts].some((c) => claimsOverlap(scoped.pattern, c, me.projectRoot))) request.wide.push(raw);
 			else if (outside && namesGlobLiterally(scoped.pattern)) request.literal.push(raw);
-			else if (!patterns.includes(scoped.pattern)) {
-				patterns.push(scoped.pattern);
-				if (scoped.checkout) request.scopes.set(scoped.pattern, scoped.checkout);
+			else if (!patterns.includes(claimKey(scoped))) {
+				patterns.push(claimKey(scoped));
+				if (scoped.checkout) request.scopes.set(claimKey(scoped), scoped);
 			}
 		}
 		return request;
@@ -1079,8 +1107,8 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 	}
 
 	/** Check the locks a claim asks for: those this agent cannot take now, and those `queue: false` leaves free. */
-	function checkLocks(me: Presence, locks: readonly string[], queue: boolean, now: number): LockCheck {
-		const held = lockConflicts(me, locks, now);
+	function checkLocks(me: Presence, locks: readonly string[], queue: boolean, slots: number | undefined, now: number): LockCheck {
+		const held = lockConflicts(me, locks, slots, now);
 		const busy = locks.filter((l) => held.has(l));
 		// Without a line to stand in, several locks are taken together or not at all: an agent that
 		// asks for a lane and its runtime wants both, and each time it got one of two it released it
@@ -1091,19 +1119,35 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		return { held, busy, free, leftFree };
 	}
 
-	/** Store the path claims granted: one claim per pattern, so claiming it again, in one checkout or in all, replaces it. */
-	function writePathClaims(me: Presence, paths: readonly string[], scopes: ReadonlyMap<string, string>, note: string, tie: ProcessTie, now: number): void {
-		for (const pattern of paths) {
-			const checkout = scopes.get(pattern);
-			const prior = me.claims.find((c) => c.pattern === pattern);
-			me.claims = me.claims.filter((c) => c.pattern !== pattern);
+	/**
+	 * The claims this agent holds that claiming `path` takes the place of: the same one, made again;
+	 * else the same path claimed another way. Naming one checkout narrows a claim made for all, as
+	 * `everywhereHint` advises, and claiming it for all takes in the checkouts it binds in. The same
+	 * path in another worktree is another claim.
+	 */
+	function replacedBy(me: Presence, path: Scoped): Claim[] {
+		const same = me.claims.filter((c) => c.pattern === path.pattern);
+		const exact = same.filter((c) => c.checkout === path.checkout);
+		if (path.checkout) return exact.length > 0 ? exact : same.filter((c) => !c.checkout);
+		const everywhere = rt.awareness.checkoutsOf(me);
+		return same.filter((c) => !c.checkout || everywhere.has(c.checkout));
+	}
+
+	/** Store the path claims granted. What each replaces is judged by what was held before the call. */
+	function writePathClaims(me: Presence, paths: readonly Scoped[], note: string, tie: ProcessTie, now: number): void {
+		const replaced = paths.map((path) => ({ path, prior: replacedBy(me, path) }));
+		const gone = new Set(replaced.flatMap((r) => r.prior));
+		me.claims = me.claims.filter((c) => !gone.has(c));
+		for (const { path, prior: [prior] } of replaced) {
+			const { pattern, checkout } = path;
 			me.claims.push({ pattern, since: now, expiresAt: now + rt.cfg.claimTtlMs, ...(note ? { note } : {}), ...(checkout ? { checkout } : {}), ...tie.tied(prior) });
 		}
 	}
 
 	/** Store the locks granted and leave their lines; returns those this agent already held (renewed). */
-	function writeLocks(me: Presence, locks: readonly string[], note: string, tie: ProcessTie, now: number): string[] {
+	function writeLocks(me: Presence, locks: readonly string[], note: string, tie: ProcessTie, slots: number | undefined, now: number): string[] {
 		const renewed: string[] = [];
+		const rivals = lockRivals(me);
 		for (const name of locks) {
 			// Claiming a lock again renews it and keeps its `since`: that decides a race, and says how
 			// long it has been held. Edits never renew a lock; only this does. An expired claim stays
@@ -1112,13 +1156,18 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 			const prior = me.claims.find((c) => c.pattern === name && c.expiresAt > now);
 			if (prior) renewed.push(name);
 			const why = note || prior?.note;
+			// Shared with others now, it stays shared: taken back for itself, it would throw one of them out.
+			const shared = prior?.slots !== undefined && holdsOf(name, rivals, now, rt.awakeSince).length > 0;
+			const seats = shared ? Math.max(prior.slots ?? 1, slots ?? 1) : (slots ?? prior?.slots);
 			me.claims = me.claims.filter((c) => c.pattern !== name);
-			me.claims.push({ pattern: name, since: prior?.since ?? now, expiresAt: now + rt.cfg.claimTtlMs, ...(why ? { note: why } : {}), ...tie.tied(prior) });
+			me.claims.push({ pattern: name, since: prior?.since ?? now, expiresAt: now + rt.cfg.claimTtlMs, ...(why ? { note: why } : {}), ...(prior ? { renewedAt: now } : {}), ...(seats && seats > 1 ? { slots: seats } : {}), ...tie.tied(prior) });
+			me.handing = me.handing?.filter((h) => !sameResource(h.pattern, name));
 			// Claimed again after its process exited: it is kept for the next job (`releaseExited`).
 			rt.exitGrace.delete(name);
 			me.queued = me.queued?.filter((q) => !sameResource(q.pattern, name));
 		}
 		if (me.queued?.length === 0) delete me.queued;
+		if (!me.handing?.length) delete me.handing;
 		return renewed;
 	}
 
@@ -1157,7 +1206,8 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		const { me, note, tie, ttl } = context;
 		const lines: string[] = [];
 		if (taken.length > 0) {
-			const held = `claimed ${taken.join(", ")}${note ? ` — ${note}` : ""}: `;
+			const shared = [...new Set(taken.map((l) => me.claims.find((c) => c.pattern === l)?.slots))].filter((n) => n !== undefined);
+			const held = `claimed ${taken.join(", ")}${shared.length > 0 ? ` (${shared.join(", ")} slots, shared with whoever claims it with slots too)` : ""}${note ? ` — ${note}` : ""}: `;
 			if (tie.pid !== undefined) {
 				lines.push(
 					`${held}yours while process ${tie.pid} runs${
@@ -1196,10 +1246,7 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		if (asked.length === 0) return fail('"claim" needs `paths` — project-relative paths or globs, or a lock name such as "@cargo"');
 		const request = sortClaim(me, asked);
 		const { patterns, scopes } = request;
-		const scopedOf = (pattern: string): Scoped => {
-			const checkout = scopes.get(pattern);
-			return checkout ? { pattern, checkout } : { pattern };
-		};
+		const scopedOf = (key: string): Scoped => scopes.get(key) ?? { pattern: key };
 		const shown = (pattern: string): string => (isResource(pattern) ? pattern : claimShown(scopedOf(pattern)));
 		// Like a held path below, a refused pattern does not cost the others.
 		const away = asWrittenRefusal(request);
@@ -1208,22 +1255,23 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		const now = Date.now();
 		const tie = processTie(params.pid, now);
 		const queue = params.queue !== false;
+		const slots = params.slots !== undefined && params.slots > 1 ? params.slots : undefined;
 		// A held path does not cost the free ones: models that got an all-or-nothing refusal tended
 		// to drop the whole claim and edit unclaimed.
 		const paths = patterns.filter((p) => !isResource(p));
 		const { conflicts, lanes } = claimConflicts(me, paths.map(scopedOf), now);
 		const held = new Set(conflicts.map((c) => c.mine));
-		const locks = checkLocks(me, patterns.filter(isResource), queue, now);
+		const locks = checkLocks(me, patterns.filter(isResource), queue, slots, now);
 		const fit = fitClaims(
 			me,
-			patterns,
+			new Set(patterns.flatMap((p) => replacedBy(me, scopedOf(p)))),
 			locks.free.filter((l) => !locks.leftFree.includes(l)),
 			paths.filter((p) => !held.has(p)),
 		);
 		// A held lock is waited for unless the call says not to: nearly every refusal was followed
 		// by the same claim with `queue: true`, and agents that skipped it negotiated by message.
-		const line = queue ? joinLines(me, locks.busy, locks.held, now) : null;
-		const refused = [...held, ...(line ? line.full : locks.busy), ...locks.leftFree, ...fit.over, ...asWritten];
+		const line = queue ? joinLines(me, locks.busy, locks.held, slots, now) : null;
+		const refused = [...held, ...(line ? line.full : locks.busy), ...locks.leftFree, ...fit.over].map((p) => scopedOf(p).pattern).concat(asWritten);
 		const refusal = [heldRefusal(me, conflicts, now), line ? "" : noQueueRefusal(locks)].filter(Boolean).join("\n");
 		const full = fit.over.length > 0 ? capRefusal(fit, shown) : "";
 		const queuedText = line?.text ?? [];
@@ -1232,8 +1280,8 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		}
 		// Stored without closing punctuation (a clip "…" stays): it is quoted mid-sentence elsewhere.
 		const note = message ? clip(message, CLAIM_NOTE_CAP).replace(/[\s.!?]+$/, "") : "";
-		writePathClaims(me, fit.paths, scopes, note, tie, now);
-		const renewed = writeLocks(me, fit.locks, note, tie, now);
+		writePathClaims(me, fit.paths.map(scopedOf), note, tie, now);
+		const renewed = writeLocks(me, fit.locks, note, tie, slots, now);
 		rt.publish();
 		// Another session may have taken a free lock at this same moment: the earlier claim keeps it,
 		// and this one goes first in line.
@@ -1246,7 +1294,7 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		// release, an expiry, a handoff) says when it ended, so one per renewal would only bury
 		// what teammates need under a line every few minutes for as long as a build runs.
 		const claimed = [...fit.paths, ...taken];
-		if (claimed.length > 0) rt.logEntry("claim", `claimed ${claimed.map(shown).join(", ")}${note ? ` — ${note}` : ""}`, claimed);
+		if (claimed.length > 0) rt.logEntry("claim", `claimed ${claimed.map(shown).join(", ")}${note ? ` — ${note}` : ""}`, claimed.map((p) => scopedOf(p).pattern));
 		const context: ClaimContext = { me, note, tie, ttl: rt.claimTtlMinutes(), shown };
 		const overlaps = laneOverlapGroups(lanes);
 		const lines: string[] = [];
@@ -1292,11 +1340,21 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		});
 	}
 
+	/** The claims a release of `path` gives up: the one it names exactly, else the same path claimed
+	 *  another way (a relative path for a claim in one worktree, or a full path for one in all). */
+	function releasedBy(me: Presence, path: Scoped): Claim[] {
+		const same = me.claims.filter((c) => c.pattern === path.pattern);
+		const exact = same.filter((c) => c.checkout === path.checkout);
+		if (exact.length > 0) return exact;
+		return path.checkout ? same.filter((c) => !c.checkout) : same;
+	}
+
 	function releaseAction({ me, params }: ActionCall): ToolResult {
 		// A path is released as it was claimed: an absolute one into a worktree names its relative
 		// pattern there.
-		const wanted = pathsOf(params).map((p) => (isResource(p) ? resourceKey(p) : claimPattern(me, p).pattern));
-		const releasing = wanted.length === 0 ? me.claims : me.claims.filter((c) => wanted.includes(c.pattern));
+		const named = pathsOf(params).map((p): Scoped => (isResource(p) ? { pattern: resourceKey(p) } : claimPattern(me, p)));
+		const wanted = named.map((n) => n.pattern);
+		const releasing = named.length === 0 ? me.claims : me.claims.filter((c) => named.some((n) => releasedBy(me, n).includes(c)));
 		// Releasing a lock this agent only waits for leaves the line.
 		const leaving = (me.queued ?? []).filter((q) => wanted.length === 0 || wanted.some((w) => sameResource(w, q.pattern)));
 		if (releasing.length === 0 && leaving.length === 0) {
@@ -1310,25 +1368,57 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 			}
 			return fail(`none of those match your claims: ${me.claims.map((c) => c.pattern).join(", ")}`);
 		}
+		let next: Presence | undefined;
+		if (params.to?.trim()) {
+			const passed = passTo(me, params.to, releasing);
+			if (typeof passed === "string") return fail(`${passed} Nothing was released.`);
+			next = passed;
+		}
 		if (leaving.length > 0) {
 			me.queued = (me.queued ?? []).filter((q) => !leaving.includes(q));
 			if (me.queued.length === 0) delete me.queued;
 		}
-		const names = releasing.map((c) => c.pattern);
+		const names = releasing.map(claimShown);
 		let told: string[] = [];
-		if (names.length > 0) told = rt.releaseClaims(me, names);
+		if (next) {
+			rt.releaseClaims(me, releasing, `passed to ${next.callsign}`, next.id);
+			rt.noteContact(next.id);
+		} else if (names.length > 0) told = rt.releaseClaims(me, releasing);
 		else rt.publish();
 		const left = leaving.map((q) => q.pattern);
 		const parts = [
-			names.length > 0 ? `released ${names.join(", ")}${told.length ? ` — told ${told.join(", ")}, who had been waiting` : ""}` : "",
+			next ? `released ${names.join(", ")} to ${next.callsign}, who takes ${names.length === 1 ? "it" : "them"} now and is woken` : "",
+			!next && names.length > 0 ? `released ${names.join(", ")}${told.length ? ` — told ${told.join(", ")}, who had been waiting` : ""}` : "",
 			left.length > 0 ? `left the queue for ${left.join(", ")}` : "",
 		].filter(Boolean);
 		return ok<ReleaseDetails>(parts.join("; "), {
 			released: names,
 			...(left.length > 0 ? { leftQueue: left } : {}),
 			...(told.length > 0 ? { told } : {}),
+			...(next ? { passedTo: next.callsign } : {}),
 			claims: me.claims.map((c) => c.pattern),
 		});
+	}
+
+	/**
+	 * Whom a release passes its locks to (`to`): a teammate already in line for every one of them.
+	 * Agents settled the order among themselves ("yours next, before echo"), which the line could not
+	 * follow, so they kept the lock in one name and told each other whose turn it was. Never someone
+	 * who did not ask: it would hold a lock it does not know of. A string says why not.
+	 */
+	function passTo(me: Presence, to: string, releasing: readonly Claim[]): Presence | string {
+		const target = resolveTarget(to, me, rt.readPeers());
+		if (!target.ok) return target.reason;
+		const { peer } = target;
+		const paths = releasing.filter((c) => !isResource(c.pattern)).map((c) => c.pattern);
+		const locks = releasing.filter((c) => isResource(c.pattern)).map((c) => c.pattern);
+		if (locks.length === 0) return `\`to\` passes on an @lock you hold, and this names none.`;
+		if (paths.length > 0) return `\`to\` passes on @locks only, and ${paths.join(", ")} ${paths.length === 1 ? "is a path" : "are paths"}. Name the locks: telecom({ action: "release", paths: ${listCall(locks)}, to: "${peer.callsign}" }).`;
+		const present = rt.presentNow(rt.peers);
+		const missing = locks.filter((l) => !lineFor(l, present).some((w) => w.peer.id === peer.id));
+		if (missing.length === 0) return peer;
+		const line = lineFor(missing[0] ?? "", rt.team(present)).map((w) => w.peer.callsign);
+		return `${peer.callsign} is not in line for ${missing.join(", ")}${line.length > 0 ? ` (in line: ${line.join(", ")})` : ""}, so it would hold a lock it does not know of. Have it claim first: telecom({ action: "send", to: "${peer.callsign}", message: "claim ${missing.join(", ")}, I pass it to you next" }).`;
 	}
 
 	/** The team log: what was broadcast, set, claimed and released, and who came and went. */

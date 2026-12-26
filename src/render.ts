@@ -23,6 +23,7 @@
 import { homedir } from "node:os";
 import type { ExtensionAPI, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { NATO } from "./callsign.ts";
+import { expandKeyOf } from "./host.ts";
 import { type Component, visibleWidth, wrapText } from "./term.ts";
 import { escapeRegExp } from "./util.ts";
 
@@ -449,17 +450,24 @@ export function oneRow(line: string, width: number): string {
 	return `${head.replace(/\s+$/, "")}\x1b[22;23;24;39m…`;
 }
 
+/** `clipped`: body lines (by index) kept to one row. `foldRows`: cut to that many screen rows.
+ *  `expandKey`: the key that shows the rest (`expandKeyOf`). */
+export interface FoldOptions {
+	clipped?: ReadonlySet<number>;
+	foldRows?: number;
+	expandKey?: string | undefined;
+}
+
 /**
  * The panel every telecom message and call is drawn in: a coloured edge, no background, no blank
- * rows of its own (the transcript spaces blocks already). `clipped`: body
- * lines (by index) kept to one row. `foldRows`: cut to that many screen rows.
+ * rows of its own (the transcript spaces blocks already).
  */
 export function telecomPanel(
 	theme: Theme,
 	body: string | readonly Line[],
 	edgeColor: ThemeColor,
 	padX: number | undefined,
-	opts: { clipped?: ReadonlySet<number>; foldRows?: number } = {},
+	opts: FoldOptions = {},
 ): Panel {
 	return new Panel(foldedText(theme, body, opts), {
 		edge: theme.fg(edgeColor, EDGE),
@@ -468,14 +476,15 @@ export function telecomPanel(
 }
 
 /** A panel's text without the panel: what omp, which draws its own card, puts in it. */
-export function foldedText(paint: Paint, body: string | readonly Line[], opts: { clipped?: ReadonlySet<number>; foldRows?: number } = {}): Component {
+export function foldedText(paint: Paint, body: string | readonly Line[], opts: FoldOptions = {}): Component {
 	const text = new HangingText(body, opts.clipped);
-	return opts.foldRows === undefined ? text : new Folded(text, opts.foldRows, (count) => moreLines(paint, count));
+	return opts.foldRows === undefined ? text : new Folded(text, opts.foldRows, (count) => moreLines(paint, count, opts.expandKey));
 }
 
-/** "… 14 more lines · expand to read", the same wherever telecom folds something. */
-export function moreLines(paint: Paint, count: number): string {
-	return paint.fg("dim", `… ${count} more ${count === 1 ? "line" : "lines"} · expand to read`);
+/** "… 14 more lines · ctrl+o to expand", the same wherever telecom folds something. `key`: what the
+ *  human bound to it, when the host says (pi since 1.5). */
+export function moreLines(paint: Paint, count: number, key?: string): string {
+	return paint.fg("dim", `… ${count} more ${count === 1 ? "line" : "lines"} · ${key ? `${key} to expand` : "expand to read"}`);
 }
 
 // ------------------------------------------------------------------ the board, as the human sees it
@@ -917,7 +926,7 @@ export function registerRenderers(pi: ExtensionAPI, teammates: () => readonly st
 			return telecomPanel(theme, [...header, ...body], edge, outputPad, {
 				// A reply's header quotes the question: one row of it is enough to know which.
 				...(route?.re && !expanded ? { clipped: new Set([0]) } : {}),
-				...(expanded ? {} : { foldRows: FOLD_ROWS }),
+				...(expanded ? {} : { foldRows: FOLD_ROWS, expandKey: expandKeyOf(options) }),
 			});
 		});
 	}

@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * e2e-matrix — the live scenario (scripts/e2e-live.mjs) on the newest model of every lab.
+ * e2e-matrix — the live scenario (scripts/e2e-live.mjs) on every model of scripts/lab-models.mjs.
  *
  * Telecom works through the model: whether an agent re-reads after a notice, answers an ask with
  * `reply`, or asks a claim's owner first depends on how well each model follows telecom's tool
- * text. This runs the same scenario on every lab's newest model (scripts/lab-models.mjs) and
- * prints one table.
+ * text. This runs the same scenario on the Claude and the OpenAI model listed there and prints one
+ * table.
  *
  *   TELECOM_LIVE_PROVIDER=<provider> npm run e2e:matrix
- *   TELECOM_MATRIX_LABS=Anthropic,Google   only these labs
+ *   TELECOM_MATRIX_LABS=Anthropic          only these labs
  *   TELECOM_MATRIX_MODELS=p/a,p/b          explicit provider/model ids instead of the list
  *   TELECOM_MATRIX_CONCURRENCY=3           runs in parallel (default 3)
  *   TELECOM_LIVE_EXTENSIONS=...            passed through (provider extensions)
@@ -37,7 +37,7 @@ function explicitTarget(model) {
 	const id = model.slice(model.indexOf("/") + 1);
 	const known = LAB_MODELS.find((m) => m.id === id);
 	if (known) return { lab: known.lab, name: known.name, model };
-	const lab = /^claude/i.test(id) ? "Anthropic" : /^(gpt|o\d)/i.test(id) ? "OpenAI" : /^gemini/i.test(id) ? "Google" : model.split("/")[0];
+	const lab = /^claude/i.test(id) ? "Anthropic" : /^(gpt|o\d)/i.test(id) ? "OpenAI" : model.split("/")[0];
 	return { lab, name: id, model };
 }
 const targets = explicit.length
@@ -76,7 +76,7 @@ function runOne(target) {
 }
 
 console.log(
-	`live scenario on ${targets.length} model(s), ${explicit.length ? "as given" : `newest per lab as of ${UPDATED}`}, ${concurrency} at a time\n`,
+	`live scenario on ${targets.length} model(s), ${explicit.length ? "as given" : `as listed on ${UPDATED}`}, ${concurrency} at a time\n`,
 );
 const queue = [...targets];
 const results = [];

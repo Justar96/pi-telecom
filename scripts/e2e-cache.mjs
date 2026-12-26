@@ -15,7 +15,7 @@
  * what telecom controls: the tokens a request that DID hit was charged as new (input + cacheWrite),
  * which is the text appended since the last request.
  *
- *   TELECOM_LIVE_MODEL=<provider>/claude-sonnet-5-5 node scripts/e2e-cache.mjs
+ *   TELECOM_LIVE_MODEL=<provider>/claude-sonnet-5-6 node scripts/e2e-cache.mjs
  *   (the models are listed in scripts/lab-models.mjs)
  *   (TELECOM_LIVE_EXTENSIONS=/path/to/provider.ts when the provider is an extension)
  *

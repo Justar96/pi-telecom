@@ -9,6 +9,7 @@
 import { basename } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { UNRESPONSIVE_MS } from "./awareness.ts";
+import { jobNames } from "./locks.ts";
 import { type BoardScope, familyOrder, idleFor, liveClaims } from "./board.ts";
 import { type PlaceCache, sameRepo, workingCheckout } from "./project.ts";
 import {
@@ -199,7 +200,7 @@ export function widgetLines(snap: TeamSnapshot, paint: Paint, width: number, pla
 		if (p.id === self.id) extras.push(paint.fg("accent", "you"));
 		// Renamed on its way back (its word was in use): the human knew this session by the old one.
 		if (p.formerly) extras.push(`${paint.fg("muted", "was")} ${callsignText(paint, p.formerly)}`);
-		const waits = (p.blockedOn ?? []).flatMap((id) => ids.get(id)?.callsign ?? []);
+		const waits = (p.blockedOn ?? []).flatMap((id) => ids.get(id)?.callsign ?? []).concat(jobNames(p));
 		if (waits.length > 0) extras.push(`${paint.fg("warning", "waits on")} ${waits.map((w) => callsignText(paint, w)).join(paint.fg("dim", ", "))}`);
 		// Who it is and what holds it up stay on a narrow row; the rest gives way to the task.
 		const kept = extras.length;

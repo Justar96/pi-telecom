@@ -13,7 +13,7 @@ import { childCallsign, mustYield, pickCallsign, reclaimable } from "./callsign.
 import { UNRESPONSIVE_MS } from "./awareness.ts";
 import { readConfig } from "./config.ts";
 import { detectLineage, parentOf } from "./family.ts";
-import { isResource } from "./glob.ts";
+import { claimKey, claimShown, isResource } from "./glob.ts";
 import type { Guard } from "./guard.ts";
 import type { Inbound } from "./inbound.ts";
 import type { AsyncAsk, EndedAsync, LateAsk } from "./ledger.ts";
@@ -22,11 +22,13 @@ import { MESSAGE_TYPES } from "./render.ts";
 import { hasRun, rememberedCallsign, rememberedEnabled, rememberedTask, type Runtime } from "./runtime.ts";
 import {
 	type Claim,
+	type Job,
 	jobRuns,
 	openTransport,
 	type Presence,
 	processStartTicks,
 	type QueueEntry,
+	type RecentFile,
 	transportRoot,
 	WIRE_VERSION,
 } from "./transport.ts";
@@ -41,6 +43,8 @@ const STARTUP_TICKS = 2;
 const HANDOFF_MAX_AGE_MS = 5 * 60_000;
 /** How long the notice of a lapsed claim waits for others about to lapse (`tellLapsed`). */
 const EXPIRY_NOTICE_HOLD_MS = 60_000;
+/** A tick this late means the process was paused: the machine slept, or a call blocked it. */
+const PAUSE_MS = 30_000;
 /** The expired path claims a notice names, in characters. */
 const EXPIRED_SHOWN = 400;
 /**
@@ -50,8 +54,8 @@ const EXPIRED_SHOWN = 400;
  * next in line while the job still ran. Once the agent is idle, the lock lapses as before.
  */
 const LOCK_BUSY_HOLD_MS = 5 * 60_000;
-/** A run that never ends must not hold a lock forever: past this long since the lock was taken,
- *  only claiming it again keeps it. The same bound applies to a claim kept for a process or for a
+/** A run that never ends must not hold a lock forever: past this long since the lock was last
+ *  claimed, only claiming it again keeps it. The same bound applies to a claim kept for a process or for a
  *  wait on a teammate: a job or a wait that outlasts it needs a fresh claim. */
 const LOCK_BUSY_MAX_MS = 12 * 60 * 60_000;
 
@@ -89,6 +93,9 @@ interface Handoff {
 	queued?: QueueEntry[];
 	blockedOn?: string[];
 	blockedSince?: number;
+	jobs?: Job[];
+	/** Recent edits: they say in which checkouts a relative claim binds (`Awareness.checkoutsOf`). */
+	recent?: RecentFile[];
 }
 
 export interface Lifecycle {
@@ -118,6 +125,8 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 	 *  record, and an agent that writes often (edits, long steps) would otherwise never expire a
 	 *  claim, nor keep a busy agent's locks (`holdLocks`). */
 	let lastBeat = 0;
+	/** When the last tick ran, to notice a pause (`afterPause`). */
+	let lastTick = 0;
 	/** The team as of the last refresh, with each member's role (subagents come and go quietly)
 	 *  and callsign (the human is told who left by name). */
 	let teamIds = new Map<string, { role: Presence["role"]; callsign: string }>();
@@ -148,6 +157,9 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			return;
 		}
 		tickCount++;
+		const late = Date.now() - lastTick;
+		lastTick = Date.now();
+		if (late > PAUSE_MS) rt.step("pause", () => afterPause(me, late));
 		// A throw from a timer is an uncaught exception, and the process it would take down may be
 		// the parent's pi or a runner hosting other subagents. Each step is caught on its own: a
 		// step that keeps failing (an unreadable inbox) must not stop the heartbeat, without which
@@ -158,6 +170,8 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 		});
 		rt.step("releases", () => waiting.afterDrain());
 		if (!rt.self) return; // handling may have backed this session off
+		rt.step("held", () => rt.releaseHeld());
+		rt.step("jobs", () => checkJobs(me));
 		// The last write of our record failed (on Windows, a reader held the file): peers still see
 		// the record before it, so write it again now.
 		if (rt.presenceFailures > 0) rt.step("presence", () => rt.publish());
@@ -177,6 +191,31 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 		}
 	}
 
+	/**
+	 * This process ran nothing for `late` ms: the machine slept. That time counts for no claim, or
+	 * every claim due meanwhile would lapse at once, among them the lock of a job that slept too and
+	 * goes on now. Peers wait for this record before they take one (`rt.awakeSince`, `holdsOf`).
+	 */
+	function afterPause(me: Presence, late: number): void {
+		const now = Date.now();
+		rt.awakeSince = now;
+		for (const claim of me.claims) if (claim.expiresAt > now - late) claim.expiresAt += late;
+		for (const grace of rt.exitGrace.values()) grace.until += late;
+		rt.publish();
+	}
+
+	/** A background process this agent waits for exited (`status` with `waitingFor: ["pid:…"]`): wake
+	 *  it, in one notice with the claims that process kept. */
+	function checkJobs(me: Presence): void {
+		if (!me.jobs?.length) return;
+		const over = me.jobs.filter((j) => !jobRuns(j.pid, j.pidStart ?? null));
+		if (over.length === 0) return;
+		me.jobs = me.jobs.filter((j) => !over.includes(j));
+		if (me.jobs.length === 0) delete me.jobs;
+		rt.publish();
+		releaseExited(me, Date.now(), over.map((j) => j.pid));
+	}
+
 	function refreshTeam(): void {
 		const me = rt.self;
 		if (!me) return;
@@ -188,7 +227,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			// process steps back and the older keeps the line.
 			const theirsOlder = mine.startedAt < me.startedAt || (mine.startedAt === me.startedAt && mine.pid < process.pid);
 			if (theirsOlder) {
-				backOff(`this session is also open in pi process ${mine.pid}, which keeps the telecom line`);
+				backOff(openElsewhere(mine.pid));
 				return;
 			}
 			rt.publish();
@@ -281,7 +320,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 	function atWork(peer: Presence, now: number): boolean {
 		if (now - peer.heartbeatAt > UNRESPONSIVE_MS) return false;
 		if (peer.state === "busy" || peer.stateSince === undefined || now - peer.stateSince <= WAIT_HOLD_IDLE_MS) return true;
-		return peer.claims.some((c) => c.expiresAt > now && c.pid !== undefined);
+		return (peer.jobs?.length ?? 0) > 0 || peer.claims.some((c) => c.expiresAt > now && c.pid !== undefined);
 	}
 
 	/**
@@ -289,15 +328,15 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 	 * guard a job that runs inside its run, `LOCK_BUSY_HOLD_MS`), every claim tied to a process that
 	 * still runs (`Claim.pid`: a background build outlives the run that started it, and an idle agent
 	 * has nothing else to renew with), and every claim of an agent that declared a wait on a
-	 * teammate that is at work (`atWork`; a freeze while it waits has no edits to renew a path claim). An unknown
-	 * liveness counts as alive. Never past `LOCK_BUSY_MAX_MS` since the claim. A busy agent's path
-	 * claims are not held: edits inside renew them, and of those that lapsed under a working agent
-	 * in real sessions, nine in ten were never claimed again.
+	 * teammate that is at work (`atWork`; a freeze while it waits has no edits to renew a path claim)
+	 * or on a process of its own that still runs. An unknown liveness counts as alive. Never past
+	 * `LOCK_BUSY_MAX_MS` since it was last claimed. A busy agent's path claims are not held: edits
+	 * inside renew them, those made through a shell too (`guard.ts`).
 	 */
 	function holdClaims(me: Presence, now: number): void {
-		const frozen = (me.blockedOn ?? []).some((id) => rt.present.some((p) => p.id === id && atWork(p, now)));
+		const frozen = (me.jobs?.length ?? 0) > 0 || (me.blockedOn ?? []).some((id) => rt.present.some((p) => p.id === id && atWork(p, now)));
 		for (const claim of me.claims) {
-			if (claim.expiresAt <= now || now - claim.since >= LOCK_BUSY_MAX_MS) continue;
+			if (claim.expiresAt <= now || now - (claim.renewedAt ?? claim.since) >= LOCK_BUSY_MAX_MS) continue;
 			const held = frozen || (me.state === "busy" && isResource(claim.pattern)) || (claim.pid !== undefined && jobRuns(claim.pid, claim.pidStart ?? null));
 			if (held) claim.expiresAt = Math.max(claim.expiresAt, now + Math.min(LOCK_BUSY_HOLD_MS, rt.cfg.claimTtlMs));
 		}
@@ -322,9 +361,10 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 	 * one to act next (read the result, report it, start the next run). As a passive notice an idle
 	 * holder slept on with the job long finished: in one team's day, at least an hour of finished
 	 * jobs sat unreported until a teammate happened to message the holder. Everything one heartbeat
-	 * finds is one notice, so jobs ending together cost one wake-up.
+	 * finds is one notice, so jobs ending together cost one wake-up. `awaited`: processes this agent
+	 * waits for that exited (`checkJobs`), told here with the claims they kept.
 	 */
-	function releaseExited(me: Presence, now: number): void {
+	function releaseExited(me: Presence, now: number, awaited: readonly number[] = []): void {
 		// Asked once per process: a process dying between two of its claims' checks had one claim
 		// released now and the rest a heartbeat later, as two notices for one exit.
 		const runs = new Map<string, boolean>();
@@ -347,7 +387,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			if (pid === undefined) continue;
 			const tied = gone.filter((c) => c.pid === pid);
 			const kept = me.state === "busy" ? tied.filter((c) => isResource(c.pattern)) : [];
-			const freed = tied.filter((c) => !kept.includes(c)).map((c) => c.pattern);
+			const freed = tied.filter((c) => !kept.includes(c));
 			for (const claim of kept) {
 				delete claim.pid;
 				delete claim.pidStart;
@@ -357,7 +397,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			const locks = kept.map((c) => c.pattern);
 			const one = locks.length === 1;
 			const text = [
-				freed.length > 0 ? exitedText(pid, freed) : "",
+				freed.length > 0 ? exitedText(pid, freed.map(claimShown)) : "",
 				locks.length === 0
 					? ""
 					: // How the grace works is said once per context; after that, the two choices in a line.
@@ -371,6 +411,12 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			told.push({ heading, text, line: freed.length > 0 ? text : `Process ${pid} exited. ${text}` });
 			fresh = true;
 		}
+		for (const pid of awaited) {
+			if (gone.some((c) => c.pid === pid)) continue;
+			const text = "You were waiting for it: read its result and carry on.";
+			told.push({ heading: `process ${pid} exited`, text, line: `Process ${pid} exited. ${text}` });
+			fresh = true;
+		}
 		// Locks kept for a next job that did not come.
 		const over = new Map<number, string[]>();
 		for (const [pattern, grace] of rt.exitGrace) {
@@ -378,7 +424,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			else if (now >= grace.until) over.set(grace.pid, [...(over.get(grace.pid) ?? []), pattern]);
 		}
 		for (const [pid, patterns] of over) {
-			rt.releaseClaims(me, patterns, `process ${pid} exited`);
+			rt.releaseClaims(me, me.claims.filter((c) => patterns.includes(c.pattern)), `process ${pid} exited`);
 			const text = exitedText(pid, patterns);
 			told.push({ heading: `${plural(patterns.length, "claim")} released`, text, line: text });
 		}
@@ -389,7 +435,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 	}
 
 	/** Claims that lapsed and the model was not yet told of (`tellLapsed`). */
-	const lapsedUntold: { pattern: string; at: number }[] = [];
+	const lapsedUntold: { claim: Claim; at: number }[] = [];
 
 	/**
 	 * One notice for claims lapsing close together. Claims made together lapse heartbeats apart,
@@ -399,7 +445,8 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 	 */
 	function tellLapsed(me: Presence, now: number): void {
 		for (let i = lapsedUntold.length - 1; i >= 0; i--) {
-			if (me.claims.some((c) => c.pattern === lapsedUntold[i]?.pattern)) lapsedUntold.splice(i, 1);
+			const untold = lapsedUntold[i]?.claim;
+			if (untold && me.claims.some((c) => claimKey(c) === claimKey(untold))) lapsedUntold.splice(i, 1);
 		}
 		const oldest = lapsedUntold[0]?.at;
 		if (oldest === undefined) return;
@@ -407,7 +454,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 		const hold = Math.min(EXPIRY_NOTICE_HOLD_MS, rt.cfg.claimTtlMs / 4);
 		const more = me.claims.some((c) => c.expiresAt <= now + hold);
 		if (more && now - oldest < hold) return;
-		const lapsed = [...new Set(lapsedUntold.splice(0).map((c) => c.pattern))];
+		const lapsed = [...new Set(lapsedUntold.splice(0).map((l) => claimShown(l.claim)))];
 		const paths = lapsed.filter((p) => !isResource(p));
 		const locks = lapsed.filter((p) => isResource(p));
 		const count = lapsed.length;
@@ -437,11 +484,18 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 		me.claims = me.claims.filter((c) => c.expiresAt > now);
 		// Released at `expiresAt`, as peers expect, and logged at once; only the model's notice waits.
 		const minutes = rt.claimTtlMinutes();
-		const paths = lapsed.filter((c) => !isResource(c.pattern)).map((c) => c.pattern);
+		const lapsedPaths = lapsed.filter((c) => !isResource(c.pattern));
+		const paths = lapsedPaths.map((c) => c.pattern);
 		const locks = lapsed.filter((c) => isResource(c.pattern)).map((c) => c.pattern);
-		if (paths.length > 0) rt.logEntry("release", `claim expired (no edits inside for ${minutes} min): ${paths.join(", ")}`, paths);
+		if (paths.length > 0) rt.logEntry("release", `claim expired (no edits inside for ${minutes} min): ${lapsedPaths.map(claimShown).join(", ")}`, paths);
 		if (locks.length > 0) rt.logEntry("release", `lock lapsed (not claimed again within ${minutes} min): ${locks.join(", ")}`, locks);
-		for (const c of lapsed) lapsedUntold.push({ pattern: c.pattern, at: now });
+		for (const c of lapsed) lapsedUntold.push({ claim: c, at: now });
+		if (paths.length > 0) {
+			// Peers these held back may go ahead. Published first: they look at this record. Whoever
+			// waits for a lapsed lock sees it in the record too, and takes it.
+			rt.publish();
+			rt.tellReleased(me, lapsedPaths, true);
+		}
 		tellLapsed(me, now);
 		adoptRepo(me);
 		const branch = readBranch(me.projectRoot);
@@ -473,6 +527,10 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 		waiting.clear();
 		rt.briefState = null;
 		rt.resetTeam([]);
+	}
+
+	function openElsewhere(pid: number): string {
+		return `this session is also open in pi process ${pid}, which keeps the telecom line`;
 	}
 
 	/** Leave the switchboard without touching the records, which belong to someone else now. */
@@ -515,7 +573,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 				rt.step("withdraw", () => rt.sendEvent(ask.to, { topic: "ask.withdrawn", data: { askId: ask.id } }, ""));
 			}
 			// A failed release notice must not leave a disabled session on the switchboard.
-			rt.step("release", () => rt.tellReleased(me, me.claims.map((c) => c.pattern)));
+			rt.step("release", () => rt.tellReleased(me, me.claims));
 			// Marked before the record goes, so no peer ever finds it missing without the mark: a
 			// clean leave counts at once, in their next brief and refresh, not one refresh later.
 			transport.markLeft(me.id);
@@ -553,6 +611,8 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			sentAsks: rt.ledger.sentAsks(),
 			...(me.queued?.length ? { queued: me.queued } : {}),
 			...(me.blockedOn?.length ? { blockedOn: me.blockedOn, ...(me.blockedSince ? { blockedSince: me.blockedSince } : {}) } : {}),
+			...(me.jobs?.length ? { jobs: me.jobs } : {}),
+			recent: me.recent,
 		};
 		rt.transport.writeHandoff(me.id, state);
 	}
@@ -587,7 +647,16 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			transport.sweep();
 			const projectRoot = findProjectRoot(ctx.cwd);
 			const repo = findRepo(projectRoot);
-			const peers = transport.readPeers().filter((p) => p.id !== id);
+			const live = transport.readPeers();
+			// Open in another pi process already (`pi -c` in a second terminal): that one keeps the line.
+			// Asked before anything is written: until the first refresh noticed, this process read and
+			// removed the other's messages, and its record showed none of the other's claims.
+			const elsewhere = live.find((p) => p.id === id && p.pid !== process.pid);
+			if (elsewhere) {
+				backOff(openElsewhere(elsewhere.pid));
+				return null;
+			}
+			const peers = live.filter((p) => p.id !== id);
 			const lineage = detectLineage({
 				env: process.env,
 				// Optional call: a host without session headers simply has no foreground children.
@@ -648,7 +717,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 				state: "idle",
 				stateSince: now,
 				claims: handoff?.claims ?? [],
-				recent: [],
+				recent: Array.isArray(handoff?.recent) ? handoff.recent : [],
 				// A reloaded runtime keeps its seniority, so it never loses its callsign to a newcomer.
 				startedAt: handoff?.startedAt ?? now,
 				heartbeatAt: now,
@@ -660,6 +729,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 				...(Array.isArray(handoff?.blockedOn) && handoff.blockedOn.length > 0
 					? { blockedOn: handoff.blockedOn, ...(typeof handoff.blockedSince === "number" ? { blockedSince: handoff.blockedSince } : {}) }
 					: {}),
+				...(Array.isArray(handoff?.jobs) && handoff.jobs.length > 0 ? { jobs: handoff.jobs } : {}),
 			};
 			rt.self = me;
 			// The log continues what this session's file holds (a resume, a reload); a reload is no join.
@@ -692,6 +762,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			if (!handoff && me.formerly) rt.notifyUser(`telecom: this session was ${me.formerly}; a session at work holds that callsign now, so it is ${me.callsign}`);
 			tickCount = 0;
 			lastBeat = Date.now();
+			lastTick = Date.now();
 			timer ??= setInterval(tick, rt.cfg.tickMs);
 			timer.unref?.();
 			rt.updateStatus();
@@ -726,6 +797,18 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 		rt.awareness.markCompacted();
 		rt.noteCompaction();
 		// The summary may have dropped the team picture: the next prompt gets a full brief.
+		rt.requestFullBrief();
+	});
+
+	// pi summarizes: between runs, a message that arrives now would reach no run (`noteSummarizing`).
+	rt.on("session_before_compact", () => rt.noteSummarizing());
+	rt.on("session_before_tree", () => rt.noteSummarizing());
+
+	// The human went to another point of the session: the context may hold neither the brief nor the
+	// files read since, as after a compaction, and re-reads made on the branch it left did not happen.
+	rt.on("session_tree", () => {
+		rt.awareness.markRewound();
+		rt.noteCompaction();
 		rt.requestFullBrief();
 	});
 

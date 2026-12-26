@@ -1,4 +1,4 @@
-/** util — small pure helpers shared by every module. No I/O except `fileFingerprint` and `fileExists`. */
+/** util — small pure helpers shared by every module. No I/O except the `file…` helpers and `lineCount`. */
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 
@@ -48,6 +48,28 @@ export function fileFingerprint(path: string): string | null {
 		if (!stat.isFile()) return null;
 		if (stat.size > HASH_CAP) return `stat:${stat.size}:${Math.round(stat.mtimeMs)}`;
 		return `sha1:${createHash("sha1").update(readFileSync(path)).digest("hex")}`;
+	} catch {
+		return null;
+	}
+}
+
+/** The lines of a text file as `read` counts them; 0 when it cannot be read. */
+export function lineCount(path: string): number {
+	try {
+		return readFileSync(path, "utf8").replace(/\n$/, "").split("\n").length;
+	} catch {
+		return 0;
+	}
+}
+
+/**
+ * What tells whether a file was written between two looks at it, without reading it; `null` when it
+ * is not a regular file (or not there).
+ */
+export function fileStamp(path: string): string | null {
+	try {
+		const stat = statSync(path);
+		return stat.isFile() ? `${stat.ino}:${stat.size}:${stat.mtimeMs}` : null;
 	} catch {
 		return null;
 	}

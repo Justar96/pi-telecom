@@ -12,9 +12,9 @@
  * to a file this agent also changed is noted once (`checkLanes`, `noteLaneChange`), and a claim
  * made in another lane is advisory: the edit goes through with a note, and the owner is told.
  *
- * Only changes attributable to a PEER are acted on. A file that moved for another reason — this
- * agent's own `bash` (a formatter, `sed -i`), the human's editor — is left alone, exactly as pi
- * would leave it without this extension. Telecom adds teamwork; it does not add a second opinion
+ * Only changes attributable to a PEER are acted on: its edits, and the files its shell commands named
+ * and changed (`guard.ts`). A file that moved for another reason — a formatter, the human's editor —
+ * is left alone, exactly as pi would leave it without this extension. Telecom adds teamwork; it does not add a second opinion
  * on solo work.
  *
  * The verdicts are pure decisions; the caller performs the blocking, the warning and the
@@ -25,7 +25,7 @@ import type { GuardMode } from "./config.ts";
 import { absolutePattern, claimShown, coversCheckout, isOutsideClaim, matchesClaim } from "./glob.ts";
 import { displayPath, isWithin, laneIn, laneName, type Place, type PlaceCache, placeOf, sameRepo, workingCheckout } from "./project.ts";
 import type { Claim, Presence } from "./transport.ts";
-import { ago, fileFingerprint, pairKey, setBounded } from "./util.ts";
+import { ago, fileFingerprint, lineCount, pairKey, setBounded } from "./util.ts";
 
 export interface PeerChange {
 	peerId: string;
@@ -44,9 +44,25 @@ interface View {
 	notified: boolean;
 	/** The view is still in the model's context (false after a compaction summarised it away). */
 	inContext: boolean;
-	/** This agent edited the file AFTER a peer's change it never read: its bytes are current, but
-	 *  the model's picture of the file is not, so a whole-file write must still re-read first. */
+	/** The bytes are current, but the model's picture of the file lacks this peer change, so a
+	 *  whole-file write must still re-read first. */
 	tainted?: PeerChange;
+	/** Why: the agent edited over the change unread (absent), has read only part of the file since,
+	 *  or its human went back to a point before it read it (`/tree`). */
+	taintedBy?: "partial" | "rewound";
+}
+
+/** The lines one `read` showed (`targets.ts`, `ReadShown`), with what makes them matter. */
+export interface PartRead {
+	lines: [number, number];
+	/** The peer change the agent has not seen in full (`Awareness.unseen`). */
+	over: PeerChange;
+}
+
+/** The parts of a file read since it last changed, until they add up to the whole. */
+interface Pages {
+	fingerprint: string | null;
+	ranges: Array<[number, number]>;
 }
 
 export type Relation = "read" | "edited";
@@ -85,7 +101,10 @@ const CHANGE_CAP = 512;
 export class Awareness {
 	private readonly views = new Map<string, View>();
 	private readonly changes = new Map<string, PeerChange>();
-	private readonly contested = new Map<string, number>();
+	private readonly contested = new Map<string, { at: number; turn: number }>();
+	private readonly pages = new Map<string, Pages>();
+	/** Counts the model's turns: calls made in one were all written before any of their results. */
+	private turn = 0;
 	private readonly staleBlocks = new Map<string, { changeAt: number; count: number }>();
 	/** Peer and path pairs already told about a change in another lane: once is enough. */
 	private readonly laneNoted = new Map<string, true>();
@@ -124,15 +143,40 @@ export class Awareness {
 		return (newest as { checkout: string } | null)?.checkout ?? self.projectRoot;
 	}
 
-	noteRead(path: string): void {
+	/**
+	 * The agent read `path`. With `part`, only some lines of a file a peer changed unseen: the rest may
+	 * hold that change, so a whole-file write stays held back until the parts add up to the file.
+	 */
+	noteRead(path: string, part?: PartRead): void {
+		const fingerprint = fileFingerprint(path);
+		const partial = part !== undefined && !this.readWhole(path, fingerprint, part.lines);
 		this.views.set(path, {
-			fingerprint: fileFingerprint(path),
+			fingerprint,
 			at: Date.now(),
 			via: "read",
 			notified: false,
 			inContext: true,
+			...(partial ? { tainted: part.over, taintedBy: "partial" as const } : {}),
 		});
+		if (partial) return;
+		this.pages.delete(path);
 		this.staleBlocks.delete(path);
+	}
+
+	/** Add `lines` to what was read of `path` as it is now: is that every line of it? */
+	private readWhole(path: string, fingerprint: string | null, lines: [number, number]): boolean {
+		const known = this.pages.get(path);
+		const pages: Pages = known && known.fingerprint === fingerprint ? known : { fingerprint, ranges: [] };
+		pages.ranges.push(lines);
+		setBounded(this.pages, path, pages, CHANGE_CAP);
+		let next = 1;
+		for (const [from, to] of [...pages.ranges].sort((a, b) => a[0] - b[0])) if (from <= next) next = Math.max(next, to + 1);
+		return next > lineCount(path);
+	}
+
+	/** The model starts a turn: what it calls from here on, it wrote knowing the results so far. */
+	nextTurn(): void {
+		this.turn++;
 	}
 
 	/** Record this agent's own successful change. `staleOver` is the peer change it edited on top
@@ -140,15 +184,34 @@ export class Awareness {
 	noteOwnWrite(path: string, op: "edit" | "write", staleOver?: PeerChange): void {
 		const prior = this.views.get(path);
 		const tainted = op === "edit" ? (staleOver ?? prior?.tainted) : undefined;
+		const taintedBy = staleOver ? undefined : prior?.taintedBy;
+		const pages = this.pages.get(path);
+		// Its own edit leaves the parts it read as known as they were.
+		if (op === "edit" && pages) pages.fingerprint = fileFingerprint(path);
+		else this.pages.delete(path);
 		this.views.set(path, {
 			fingerprint: fileFingerprint(path),
 			at: Date.now(),
 			via: op,
 			notified: false,
 			inContext: true,
-			...(tainted ? { tainted } : {}),
+			...(tainted ? { tainted, ...(taintedBy ? { taintedBy } : {}) } : {}),
 		});
 		this.staleBlocks.delete(path);
+	}
+
+	/**
+	 * The human went to another point of the session (`/tree`): what was read on the branch it left may
+	 * not be in the context. Which reads remain is not told, so every file a peer changed counts as
+	 * unseen: one more read at worst.
+	 */
+	markRewound(): void {
+		this.markCompacted();
+		this.pages.clear();
+		for (const [path, view] of this.views) {
+			const change = this.changes.get(path);
+			if (change && !view.tainted) Object.assign(view, { tainted: change, taintedBy: "rewound" });
+		}
 	}
 
 	/** After a compaction the files read before it are no longer in the model's context, so a peer
@@ -216,7 +279,7 @@ export class Awareness {
 
 	/** A claim's owner was told about an edit to `path`: not again within the contest window. */
 	noteContested(ownerId: string, path: string): void {
-		setBounded(this.contested, pairKey(ownerId, path), Date.now(), CHANGE_CAP);
+		setBounded(this.contested, pairKey(ownerId, path), { at: Date.now(), turn: this.turn }, CHANGE_CAP);
 	}
 
 	/**
@@ -278,6 +341,24 @@ export class Awareness {
 	}
 
 	/**
+	 * The peer change to `path` this agent has not seen: made after its last view of the file, or, with
+	 * no view, recently; and only when the bytes on disk differ from that view. Null when there is none.
+	 */
+	unseen(path: string, peers: readonly Presence[], selfId: string): PeerChange | null {
+		const change = this.latestPeerChange(path, peers, selfId);
+		if (!change) return null;
+		const view = this.views.get(path);
+		if (view ? change.at + CLOCK_GRACE_MS < view.at : Date.now() - change.at > UNSEEN_WINDOW_MS) return null;
+		const now = fileFingerprint(path);
+		return now === (view ? view.fingerprint : null) ? null : change;
+	}
+
+	/** As `unseen`, and also a change the agent's picture of the file still lacks (`View.tainted`). */
+	outstanding(path: string, peers: readonly Presence[], selfId: string): PeerChange | null {
+		return this.unseen(path, peers, selfId) ?? this.views.get(path)?.tainted ?? null;
+	}
+
+	/**
 	 * Is this agent about to act on a stale picture of `path`? Only a change by a PEER after this
 	 * agent's last view counts, and only when the bytes on disk actually differ from that view.
 	 */
@@ -294,25 +375,20 @@ export class Awareness {
 		const shown = displayPath(path, root);
 		if (view?.tainted && tool === "write") {
 			const t = view.tainted;
-			return this.block(path, t, tool, mode, `you edited ${shown} on top of ${t.callsign}'s change (${ago(t.at)}) without re-reading it, so your picture of the file is out of date`, shown);
+			const why =
+				view.taintedBy === "partial"
+					? `you have read only part of ${shown} since ${t.callsign}'s change (${ago(t.at)}), and a whole-file write replaces the rest too`
+					: view.taintedBy === "rewound"
+						? `${t.callsign} changed ${shown} (${ago(t.at)}), and your human has since gone back to an earlier point of this session, so you may not have seen that change`
+						: `you edited ${shown} on top of ${t.callsign}'s change (${ago(t.at)}) without re-reading it, so your picture of the file is out of date`;
+			return this.block(path, t, tool, mode, why, shown);
 		}
-		const change = this.latestPeerChange(path, peers, selfId);
+		const change = this.unseen(path, peers, selfId);
 		if (!change) return { action: "allow" };
 		const who = `${change.callsign} ${change.op === "write" ? "rewrote" : "edited"} ${shown} ${ago(change.at)}`;
 		const detail = change.summary ? ` (${change.summary})` : "";
 
-		let problem: string | null = null;
-		if (view) {
-			if (change.at + CLOCK_GRACE_MS < view.at) return { action: "allow" };
-			const now = fileFingerprint(path);
-			if (now === view.fingerprint) return { action: "allow" };
-			problem = `${who}${detail}, after you last ${view.via === "read" ? "read" : "wrote"} it`;
-		} else {
-			if (Date.now() - change.at > UNSEEN_WINDOW_MS) return { action: "allow" };
-			if (fileFingerprint(path) === null) return { action: "allow" };
-			problem = `${who}${detail}, and you have not read it in this session`;
-		}
-
+		const problem = view ? `${who}${detail}, after you last ${view.via === "read" ? "read" : "wrote"} it` : `${who}${detail}, and you have not read it in this session`;
 		return this.block(path, change, tool, mode, problem, shown);
 	}
 
@@ -405,17 +481,21 @@ export class Awareness {
 					continue;
 				}
 				const key = pairKey(peer.id, path);
-				const warnedAt = this.contested.get(key);
-				if (mode === "standard" && warnedAt !== undefined && now - warnedAt < CONTEST_WINDOW_MS) {
+				const warned = this.contested.get(key);
+				const recent = warned !== undefined && now - warned.at < CONTEST_WINDOW_MS;
+				if (mode === "standard" && recent && warned.turn !== this.turn) {
 					return {
 						action: "warn",
 						note: `⚠ telecom: ${what}. You went ahead after the warning; ${peer.callsign} has been told.`,
 					};
 				}
-				setBounded(this.contested, key, now, CHANGE_CAP);
+				// Again in the turn it was first held back in: a second edit written beside the first, before
+				// the agent could read why. Not a decision to go ahead, and the owner was told already.
+				const beside = recent && warned.turn === this.turn;
+				setBounded(this.contested, key, { at: now, turn: this.turn }, CHANGE_CAP);
 				return {
 					action: "block",
-					contested: { owner: peer, claim },
+					...(beside ? {} : { contested: { owner: peer, claim } }),
 					reason:
 						mode === "strict"
 							? `telecom: ${what}. ${peer.callsign} has been told you need it. Ask them to release it or to make the change: telecom({ action: "ask", to: "${peer.callsign}", message: "…" }).`
@@ -442,8 +522,8 @@ export class Awareness {
 	 */
 	private laneClaim(path: string, mine: Place, peer: Presence, claim: Claim, what: string, now: number): (Verdict & { action: "warn" }) | null {
 		const key = pairKey(peer.id, path);
-		const warnedAt = this.contested.get(key);
-		if (warnedAt !== undefined && now - warnedAt < CONTEST_WINDOW_MS) return null;
+		const warned = this.contested.get(key);
+		if (warned !== undefined && now - warned.at < CONTEST_WINDOW_MS) return null;
 		const where = claim.checkout ?? workingCheckout(peer, this.places);
 		const hit = this.laneNoted.has(key) ? undefined : this.laneHit(mine, peer);
 		const copy = hit

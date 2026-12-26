@@ -29,6 +29,10 @@ Keep it current: a behaviour change updates the section it touches, in the same 
   optional on the wire: an absolute path into it, stored relative to it) binds there only. A
   worktree's own path claims it whole (`claimPattern`). Two claims conflict where both bind in
   one checkout.
+- A claim is told apart by its pattern and its checkout (`claimKey`): the same path in two worktrees is
+  two claims, each renewed, released and told of on its own. Claiming a path in one checkout takes the
+  place of the claim made for all (`replacedBy`), unless that checkout's own claim exists already; a
+  release gives up the claim it names exactly, else the same path claimed another way (`releasedBy`).
 - A relative claim is never narrowed by a guess from recent edits: a wrong guess stops guarding
   work. The claim result and a refusal give the exact absolute-path call instead
   (`everywhereHint`, `scopeHint`).
@@ -88,6 +92,15 @@ Keep it current: a behaviour change updates the section it touches, in the same 
   made every sweeper unlink a live record. A child record that fell `CHILD_SILENT_MS` behind
   another record of its own process is gone (children share their host's pid; `hostBeats`); a
   suspended process falls behind as a whole, so its children stay.
+- **Pauses.** A machine that slept makes every timestamp old at once. `tick` notices a late tick
+  (`PAUSE_MS`) and shifts this session's claims by the time lost before it writes its record
+  (`afterPause`); for `WAKE_SETTLE_MS` a waiter counts an expired claim as held until its holder has
+  written a record since (`Runtime.awakeSince`, `holdsOf`). Either half alone hands the lock of a
+  job that slept too to the next in line, whichever session wakes first.
+- **Unread inboxes outlive a crash** (`UNREAD_INBOX_KEEP_MS`): the sweep removes a dead record, never
+  the inbox with it, since its senders were told the message was sent.
+- **One session, two processes.** `connect` backs off before it writes anything when a live record of
+  its own id belongs to another pid; `refreshTeam` settles two that started at the same moment.
 - **Departures are debounced** (`settleDepartures`): a live record can be missing for a moment.
   A session that leaves on purpose writes `presence/<session>.left` first (`markLeft`), so its
   departure counts at once though its process lives on (`/telecom off`, `/new`, a finished
@@ -110,7 +123,7 @@ Keep it current: a behaviour change updates the section it touches, in the same 
   checkout and nothing was held back); `claim.released` (also sent to peers queued for a released
   lock; each recipient gets only the patterns it was held back by or stands in line for, and a
   receiver ignores locks it is not in line for, since older senders name every pattern);
-  `ask.withdrawn`.
+  `ask.withdrawn`. `claim.released` carries `expired: true` when a path claim lapsed.
 
 ## The loop
 
@@ -119,7 +132,8 @@ would crash the host). In order:
 
 1. Leave if pi disposed the runtime.
 2. Drain the inbox, then take locks released in it (`waiting.afterDrain`: the latest release per
-   lock, by send time, names who freed it).
+   lock, by send time, names who freed it). Then deliver what was held for a summary
+   (`releaseHeld`) and look at the processes this agent waits for (`checkJobs`).
 3. Write our record again if its last write failed.
 4. Publish the step if a tool call has run longer than `STEP_PUBLISH_AFTER_MS`.
 5. Every 2nd tick, refresh the team: repair our own record, detect the same session open twice,
@@ -156,6 +170,11 @@ The footer is set only when its text changes: every `setStatus` redraws the TUI.
 - A `wake` or `wake-always` that starts a run is owed a model reply (`message_end` from the
   assistant). Unanswered, `checkWakes` re-sends it with `triggerTurn` at `WAKE_RETRY_BEATS`,
   publishes `unreadSince`, then tells the human once.
+- **While pi summarizes between runs** (a manual `/compact`, a `/tree` summary) it is not idle, yet no
+  run will read a message: sent then, a `wake` was appended without a turn and `checkWakes` never knew
+  of it. `inject` holds everything from `session_before_compact`/`session_before_tree` until
+  `ctx.isIdle()` (`noteSummarizing`, `releaseHeld`). pi has no event for a cancelled `/tree`, so the
+  end is read from `isIdle`, not from an event. omp reports idle there and waits by itself.
 - **Human commands.** `/telecom run <prompt>` targets this session and its repository team.
   `/telecom off` stops the loop, releases claims and withdraws open asks; `/telecom on`
   reconnects. `telecom-enabled` entries persist the override on the active session branch. Tools
@@ -198,15 +217,24 @@ The footer is set only when its text changes: every `setStatus` redraws the TUI.
   line are read from the debounced team (a departing holder still holds, a departing waiter keeps
   its place), but a race is judged only against records actually read: a departing record shows
   the claims it had before it released and left, and must never take the lock back.
+- **Passing on** (`release` with `to`). The release publishes `handing: [{ pattern, to, at }]` in the
+  same write that drops the claim, so no refresh sees the lock free without it. `nextInLine` puts that
+  session first while it stands in line and responds, for `HANDING_MS`. Only a session in line can be
+  named: one that did not ask would hold a lock it does not know of.
+- **Slots** (`Claim.slots`, `QueueEntry.slots`). The smallest number among the holders and the
+  claimant counts (`fitsBeside`), absent being one, so nobody shares a lock with an agent that did not
+  agree to. `lostRaces` admits claims in order while they fit. The line stays strictly first come,
+  first served. A holder that renews a lock others share cannot take its slots back.
 - **Losing a race.** The loser re-queues at its old place (its queue `since`). If it already
   believed it held the lock (a wake-up or its claim's result said so), it is told, passively.
 - **Lifetime.** Claiming again renews a live lock and keeps its `since`; after expiry it is a new
   claim. Edits never renew a lock. `holdClaims` keeps from lapsing, up to `LOCK_BUSY_MAX_MS` after
   the claim: a busy holder's locks (a lock guards a job, and the job outlasts the TTL); any claim
   made with `pid` (`Claim.pid`/`pidStart`) while that process runs; and every claim of an agent
-  whose declared wait is on a teammate at work (`atWork`: waiting makes no edits to renew them).
-  A busy agent's path claims are not held: edits renew them, and those that lapsed under a
-  working agent were rarely claimed again.
+  whose declared wait is on a teammate at work (`atWork`: waiting makes no edits to renew them) or on
+  a process of its own. The bound counts from `renewedAt`, the last time it was claimed; `since`
+  stays, as it decides races. A busy agent's path claims are not held: edits renew them, those made
+  with a shell command included.
 - **A process exits** (`releaseExited`): its claims are released, except that a busy holder's
   lock is untied and kept for `Runtime.exitGraceMs`, so the next job's claim keeps it
   (`Runtime.exitGrace`, ended by any claim or release of it).
@@ -227,6 +255,9 @@ The footer is set only when its text changes: every `setStatus` redraws the TUI.
   end and its idleness are neither: the work goes on, as `atWork` counts it for claims.
 - The first message from the awaited teammate that leaves the wait in place carries
   `stillWaitingNote`, once per declared wait (again after a new declaration or a compaction).
+- **A process** (`waitingFor: ["pid:48211"]`, published as `jobs`): `checkJobs` looks at it on every
+  tick, and its exit is a `wake`, told in one notice with the claims that process kept
+  (`releaseExited`). While it runs, the agent counts as at work for whoever waits on it.
 - **Cycles.** `declare` names a closed cycle once per cycle (`cyclesTold`). A cycle is told again
   only when every member has been idle `CYCLE_STALL_MS`, once per stall, as a `wake`: working
   agents resolve one by themselves.
@@ -240,6 +271,21 @@ The footer is set only when its text changes: every `setStatus` redraws the TUI.
   Briefs show the bare state: times are never brief news. `unreadSince` and `asksOwed` are
   optional too (`unread 20m`, `owes 3 asks`; `stateHint` says the session may be stuck, or to
   expect a wait).
+- **Which files a call names** (`targets.ts`). pi's tools say it in `path`. omp's `edit` takes a text in
+  one of several grammars and may change several files: one held back holds the call back, and each is
+  announced from the result's per-file details. The `path` omp guesses from such a text is ignored (it
+  takes a TOML table for a file).
+- **Shell commands are observed, never held back.** `tool_call` notes a stamp (inode, size, mtime) of
+  the files the command mentions and of this agent's literal claims; `tool_result` compares them.
+  A changed file is recorded as an edit, unless a peer reported changing it since the command
+  started. No git process, no parsing of what a command does, and nothing at all without a teammate.
+  A claim that covers the file gives a note after the fact.
+- **A partial read** of a file a peer changed unseen leaves the view `tainted` (`taintedBy:
+  "partial"`): its bytes are current, so an `edit` is fine, and a whole-file `write` waits until the
+  ranges read (`Pages`) cover the file. `/tree` taints every view a peer change lies under
+  (`markRewound`), since which reads stay in the context is not told.
+- **A claim's block and its retry** are told apart by the model's turn (`turn_start`, `nextTurn`): two
+  edits in one message were both written before the first refusal could be read.
 - **The guard's one-time parts** (a lane note, telling a lane claim's owner) are proposed by the
   verdict and committed in `tool_result` only when the call succeeded, so a blocked or failed
   call does not use them up. A claim that blocks is told at once. An advisory match (another

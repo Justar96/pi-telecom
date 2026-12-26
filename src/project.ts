@@ -8,7 +8,7 @@
  * a LANE: its files are its own, so the edit guard works within a lane, while claims and
  * overlapping edits are compared across lanes by their repository-relative path.
  *
- * Paths are compared in one canonical form — `@`-prefix stripped and `~` expanded the way pi's
+ * Paths are compared in one canonical form — `~` expanded the way pi's
  * own tools do it, resolved against the session cwd, and symlinks resolved — so `src/a.ts`
  * typed in one session and `/home/me/proj/src/a.ts` typed in another are the same key.
  */
@@ -183,7 +183,9 @@ export function readBranch(root: string): string | undefined {
  * still has the same key it had at creation time.
  */
 export function canonicalPath(input: string, cwd: string): string {
-	let path = input.trim().replace(/^@/, "");
+	// An `@` before an absolute path is a mention. Any other belongs to the name (`@types/node.d.ts`):
+	// pi's file tools take it so since 1.11, and omp's do.
+	let path = input.trim().replace(/^@(?=[/\\~]|file:|[a-z]:[\\/])/i, "");
 	if (process.platform === "win32") {
 		// pi also accepts Git Bash/MSYS, WSL and Cygwin drive paths on native Windows.
 		const drive = /^\/(?:mnt\/|cygdrive\/)?([a-z])(?:\/(.*))?$/i.exec(path);

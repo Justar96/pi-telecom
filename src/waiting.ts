@@ -23,10 +23,9 @@
  * not information pushed at it (AGENTS.md, rule 8). So is the notice of a stalled cycle: it is
  * news about teammates the agent declared it waits for, and without it nobody ever moves.
  */
-import { UNRESPONSIVE_MS } from "./awareness.ts";
 import { lineOf } from "./family.ts";
 import { isResource, resourceKey, sameResource } from "./glob.ts";
-import { callsignsOf, cycleKey, declaredCycle, holdsOf, lineFor, lostRaces } from "./locks.ts";
+import { callsignsOf, cycleKey, declaredCycle, fitsBeside, holdsOf, jobNames, lineFor, lostRaces, nextInLine } from "./locks.ts";
 import { MESSAGE_TYPES } from "./render.ts";
 import type { Runtime } from "./runtime.ts";
 import { type Presence, QUEUED_CAP } from "./transport.ts";
@@ -142,22 +141,19 @@ export function createWaiting(rt: Runtime): Waiting {
 		const handedBy = new Set<string>();
 		for (const entry of [...me.queued]) {
 			const name = resourceKey(entry.pattern);
-			const holder = holdsOf(name, others, now)[0];
-			if (holder) {
-				setBounded(lastHolder, name, { id: holder.peer.id, callsign: holder.peer.callsign }, HOLDERS_CAP);
-				continue;
-			}
-			// Free. The first responsive session in line takes it: a hung waiter must not stall the
-			// line (it finds the lock held when it is back, and stays in line).
-			const line = lineFor(name, [me, ...others]).filter((w) => w.peer.id === me.id || now - w.peer.heartbeatAt <= UNRESPONSIVE_MS);
-			if (line[0]?.peer.id !== me.id) continue;
+			const holds = holdsOf(name, others, now, rt.awakeSince);
+			const holder = holds[0];
+			if (holder) setBounded(lastHolder, name, { id: holder.peer.id, callsign: holder.peer.callsign }, HOLDERS_CAP);
+			if (!fitsBeside(entry.slots, holds)) continue;
+			if (nextInLine(name, [me, ...others], me.id, now)?.peer.id !== me.id) continue;
 			me.queued = (me.queued ?? []).filter((q) => !sameResource(q.pattern, name));
 			me.claims = me.claims.filter((c) => !sameResource(c.pattern, name));
-			me.claims.push({ pattern: name, since: now, expiresAt: now + rt.cfg.claimTtlMs });
+			me.claims.push({ pattern: name, since: now, expiresAt: now + rt.cfg.claimTtlMs, ...(entry.slots ? { slots: entry.slots } : {}) });
 			setBounded(fromLine, name, entry.since, HOLDERS_CAP);
 			taken.push({ name, how: howFreed(name, peers, now, entry.since, releasedBy?.get(name)) });
 			const previous = lastHolder.get(name);
-			if (previous) handedBy.add(previous.id);
+			// One who still holds the lock beside this agent (`Claim.slots`) handed nothing over.
+			if (previous && !holds.some((h) => h.peer.id === previous.id)) handedBy.add(previous.id);
 			lastHolder.delete(name);
 		}
 		if (taken.length === 0) return;
@@ -208,7 +204,7 @@ export function createWaiting(rt: Runtime): Waiting {
 			// from the moment it claimed, so ahead of anyone who queued behind the winner either way.
 			const since = fromLine.get(name) ?? claim.since;
 			fromLine.delete(name);
-			if (!queued.some((q) => sameResource(q.pattern, name))) queued.push({ pattern: name, since });
+			if (!queued.some((q) => sameResource(q.pattern, name))) queued.push({ pattern: name, since, ...(claim.slots ? { slots: claim.slots } : {}) });
 			const winner = holdsOf(name, others, now)[0]?.peer.callsign ?? "another agent";
 			news.push(`**📡 ${name} is not yours after all: ${winner} took it at the same moment, first**`);
 			if (tell) rt.logEntry("release", `gave up ${name}: ${winner} took it first`, [name]);
@@ -238,10 +234,10 @@ export function createWaiting(rt: Runtime): Waiting {
 		rt.publish();
 	}
 
-	/** Does a job `peer` started still run (`Claim.pid`)? Then its work goes on though its run
+	/** Does a job `peer` started still run (`Claim.pid`, `Presence.jobs`)? Then its work goes on though its run
 	 *  ended: it has neither finished nor stalled, as `lifecycle.ts` counts it too (`atWork`). */
 	function hasLiveJob(peer: Presence, now: number): boolean {
-		return peer.claims.some((c) => c.expiresAt > now && c.pid !== undefined);
+		return (peer.jobs?.length ?? 0) > 0 || peer.claims.some((c) => c.expiresAt > now && c.pid !== undefined);
 	}
 
 	function wakeDeclared(me: Presence, peers: readonly Presence[]): void {
@@ -307,7 +303,7 @@ export function createWaiting(rt: Runtime): Waiting {
 		const after = gone.length > 0 ? "Whoever left is off your waits." : "";
 		// What to do with the news is said in full once per context; after that only the call that
 		// ends the wait, since nothing ends a wait the agent forgets to clear (no guess does).
-		const keep = callsignsOf((me.blockedOn ?? []).filter((id) => !finished.includes(id)), rt.peers, me.id);
+		const keep = [...callsignsOf((me.blockedOn ?? []).filter((id) => !finished.includes(id)), rt.peers, me.id), ...jobNames(me)];
 		const clear = `telecom({ action: "status", waitingFor: ${JSON.stringify(keep)} })`;
 		const how = rt.firstTime("wait-news")
 			? `Carry on if this is what you were waiting for, and update your wait (or clear it): telecom({ action: "status", message: "…" }).`

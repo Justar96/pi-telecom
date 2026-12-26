@@ -53,6 +53,9 @@ const WINDOWS_DEVICE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const UNPARSEABLE_GRACE_MS = 5_000;
 /** An inbox without a presence record is kept this long, so a starting session can publish first. */
 const ORPHAN_INBOX_GRACE_MS = 60_000;
+/** And this long since its last message when it holds unread ones: a crashed session is usually
+ *  resumed the same day. */
+const UNREAD_INBOX_KEEP_MS = 24 * 60 * 60_000;
 /**
  * A leave marker is kept this long. Peers need it only until their next team refresh (a second or
  * two), so this is ample; the sweep removes it afterwards.
@@ -94,6 +97,10 @@ export const CLAIMS_CAP = 128;
  * may stand in, since a lock handed on from its line is taken whatever the record holds.
  */
 const CLAIMS_READ = CLAIMS_CAP + QUEUED_CAP;
+/** Most background processes one agent may wait for at once (`jobs`). */
+export const JOBS_CAP = 8;
+/** Most sessions that may share one lock (`Claim.slots`); 2 is the least that shares at all. */
+export const SLOTS_MAX = 16;
 /** Recipients one message may go to at once (`to: "alpha, bravo"`); more is a broadcast. */
 export const GROUP_CAP = 8;
 /** A larger count of asks owed is not believed: no session owes that many. */
@@ -125,6 +132,32 @@ export interface Claim {
 	pid?: number;
 	/** The process's start ticks (`readStartTicks`), when readable, so a reused pid is told apart. */
 	pidStart?: number;
+	/**
+	 * For a lock: how many sessions its owner agrees may hold it at once, itself among them (two
+	 * builds side by side). Absent: one. Holders and claimants each say it, and the smallest number
+	 * counts (`fitsBeside`), so a claim without it is always exclusive.
+	 */
+	slots?: number;
+	/** When its owner last claimed it again, for how long it may be held (`LOCK_BUSY_MAX_MS`):
+	 *  `since` stays, as it decides races. The owner's own: peers do not read it. */
+	renewedAt?: number;
+}
+
+/** A background process an agent waits for (`status` with `waitingFor: ["pid:48211"]`). */
+export interface Job {
+	pid: number;
+	/** Its start ticks (`Claim.pidStart`). */
+	pidStart?: number;
+	since: number;
+}
+
+/** A lock its last holder passed to one session in line (`release` with `to`). */
+export interface Handing {
+	/** The lock, as `resourceKey` stores it. */
+	pattern: string;
+	/** The session that takes it next, whoever stands before it. */
+	to: string;
+	at: number;
 }
 
 /** The tool call a busy agent is inside: it reads nothing it is sent until the call ends. */
@@ -139,6 +172,8 @@ export interface QueueEntry {
 	/** The resource, as `resourceKey` stores it (`@cargo`). */
 	pattern: string;
 	since: number;
+	/** As `Claim.slots`: what this session will claim it with. */
+	slots?: number;
 }
 
 export interface RecentFile {
@@ -196,6 +231,10 @@ export interface Presence {
 	/** Resource locks (`@cargo`) this agent waits in line for, and since when; the earliest live
 	 *  waiter takes a lock when it frees. */
 	queued?: QueueEntry[];
+	/** Background processes it waits for: its work goes on while one runs, though it is idle. */
+	jobs?: Job[];
+	/** Locks it released to one session in line, until that session has taken them. */
+	handing?: Handing[];
 	state: "idle" | "busy";
 	/** When `state` last changed (idle ↔ busy). Optional: older peers do not send it. */
 	stateSince?: number;
@@ -552,6 +591,7 @@ function parseClaims(value: unknown): Claim[] {
 			...(checkout ? { checkout } : {}),
 			...(pid !== undefined ? { pid } : {}),
 			...(pidStart !== undefined ? { pidStart } : {}),
+			...parseSlots(c.slots),
 		});
 	}
 	return out;
@@ -566,6 +606,32 @@ export function wireOrder(claims: readonly Claim[]): Claim[] {
 	return [...claims.filter((c) => isResource(c.pattern)), ...claims.filter((c) => !isResource(c.pattern))];
 }
 
+/** A plausible number of slots; anything else reads as an exclusive lock. */
+function parseSlots(value: unknown): { slots?: number } {
+	return Number.isInteger(value) && (value as number) >= 2 && (value as number) <= SLOTS_MAX ? { slots: value as number } : {};
+}
+
+function parseJobs(value: unknown, now: number): Job[] {
+	if (!Array.isArray(value)) return [];
+	const out: Job[] = [];
+	for (const raw of value.slice(0, JOBS_CAP)) {
+		const j = raw as Partial<Job> | null;
+		if (!j || !Number.isSafeInteger(j.pid) || (j.pid as number) <= 0 || !past(j.since, now)) continue;
+		out.push({ pid: j.pid as number, since: j.since, ...(Number.isSafeInteger(j.pidStart) && (j.pidStart as number) > 0 ? { pidStart: j.pidStart as number } : {}) });
+	}
+	return out;
+}
+
+function parseHanding(value: unknown, now: number): Handing[] {
+	if (!Array.isArray(value)) return [];
+	const out: Handing[] = [];
+	for (const raw of value.slice(0, CLAIMS_READ)) {
+		const h = raw as Partial<Handing> | null;
+		if (h && isResourceName(h.pattern) && isId(h.to) && past(h.at, now)) out.push({ pattern: h.pattern.toLowerCase(), to: h.to, at: h.at });
+	}
+	return out;
+}
+
 /** Queue entries name resources only (never paths), so a hostile entry cannot smuggle text. */
 function parseQueued(value: unknown, now: number): QueueEntry[] {
 	if (!Array.isArray(value)) return [];
@@ -577,7 +643,7 @@ function parseQueued(value: unknown, now: number): QueueEntry[] {
 		// and get ahead of honest waiters: that is the trust boundary every peer field has (these
 		// are this user's own sessions), and telecom is a teammate, not a security boundary.
 		if (!q || !isResourceName(q.pattern) || !past(q.since, now)) continue;
-		out.push({ pattern: q.pattern.toLowerCase(), since: q.since });
+		out.push({ pattern: q.pattern.toLowerCase(), since: q.since, ...parseSlots(q.slots) });
 	}
 	return out;
 }
@@ -657,14 +723,18 @@ export function parsePresence(value: unknown): Presence | null {
 	};
 }
 
-function blockedAndQueued(r: Record<string, unknown>, now: number): { blockedOn?: string[]; blockedSince?: number; queued?: QueueEntry[] } {
+function blockedAndQueued(r: Record<string, unknown>, now: number): Pick<Presence, "blockedOn" | "blockedSince" | "queued" | "jobs" | "handing"> {
 	const blockedOn = Array.isArray(r.blockedOn) ? [...new Set(r.blockedOn.filter(isId))].slice(0, LIMITS.blocked) : [];
 	const queued = parseQueued(r.queued, now);
+	const jobs = parseJobs(r.jobs, now);
+	const handing = parseHanding(r.handing, now);
 	return {
 		...(blockedOn.length > 0 ? { blockedOn } : {}),
 		// Only for a wait that is kept: its age means nothing without one. A future time is forged.
 		...(blockedOn.length > 0 && past(r.blockedSince, now) ? { blockedSince: r.blockedSince } : {}),
 		...(queued.length > 0 ? { queued } : {}),
+		...(jobs.length > 0 ? { jobs } : {}),
+		...(handing.length > 0 ? { handing } : {}),
 	};
 }
 
@@ -749,6 +819,8 @@ export interface ClaimContestedData {
 /** `claim.released`: a peer released claims this agent had been held back by. */
 export interface ClaimReleasedData {
 	patterns: string[];
+	/** They lapsed: nobody edited inside them for the claim TTL. */
+	expired?: boolean;
 }
 
 /** `ask.withdrawn`: a peer stopped waiting for an answer to one of its asks. */
@@ -802,7 +874,7 @@ export function parseEvent(envelope: Envelope): TelecomEvent | null {
 				.slice(0, LIMITS.claims)
 				.map((p) => line(p, LIMITS.path))
 				.filter((p): p is string => p !== undefined);
-			return { topic: "claim.released", data: { patterns } };
+			return { topic: "claim.released", data: { patterns, ...(d.expired === true ? { expired: true } : {}) } };
 		}
 		case "ask.withdrawn":
 			return isId(d.askId) ? { topic: "ask.withdrawn", data: { askId: d.askId } } : null;
@@ -1018,15 +1090,9 @@ export function openTransport(root: string): Transport {
 				} catch {
 					continue;
 				}
-				const id = name.slice(0, -".json".length);
-				removed.push(id);
-				if (isId(id)) {
-					try {
-						rmSync(join(inboxRoot, id), { recursive: true, force: true });
-					} catch {
-						/* a locked inbox can be reclaimed by the orphan sweep on a later tick */
-					}
-				}
+				// Its inbox stays: a session that crashed may be resumed, and its senders were told that
+				// what is in there was sent. The orphan sweep below takes it once nobody came back.
+				removed.push(name.slice(0, -".json".length));
 			}
 			// Leave marks matter only until every peer's next refresh.
 			let marks: string[] = [];
@@ -1042,8 +1108,9 @@ export function openTransport(root: string): Transport {
 					/* raced with another sweeper */
 				}
 			}
-			// An inbox with no presence record belongs to a session that has gone (a message can
-			// land just after its owner left). Give a starting session a minute to publish first.
+			// An inbox with no presence record belongs to a session that has gone: it crashed, or a
+			// message landed just after it left. With messages in it, it is kept for a resume; empty,
+			// only for the minute a starting session may need to publish.
 			const present = new Set(presenceFiles().map((n) => n.slice(0, -".json".length)));
 			let inboxes: string[] = [];
 			try {
@@ -1054,7 +1121,8 @@ export function openTransport(root: string): Transport {
 			for (const id of inboxes) {
 				if (present.has(id) || !isId(id)) continue;
 				try {
-					if (Date.now() - lstatSync(join(inboxRoot, id)).mtimeMs < ORPHAN_INBOX_GRACE_MS) continue;
+					const kept = readdirSync(join(inboxRoot, id)).some((n) => !n.startsWith(".")) ? UNREAD_INBOX_KEEP_MS : ORPHAN_INBOX_GRACE_MS;
+					if (Date.now() - lstatSync(join(inboxRoot, id)).mtimeMs < kept) continue;
 					rmSync(join(inboxRoot, id), { recursive: true, force: true });
 				} catch {
 					/* raced with another sweeper */

@@ -24,6 +24,11 @@ const GLOB_CHARS = /[*?[{]/;
 /** A resource name: `@`, then a letter or digit, then letters, digits, `.`, `_` or `-`. */
 const RESOURCE_NAME = /^@[a-z0-9][a-z0-9._-]{0,47}$/i;
 
+/** Does a pattern hold glob syntax, or is it the plain path of one file or folder? */
+export function hasGlob(pattern: string): boolean {
+	return GLOB_CHARS.test(pattern);
+}
+
 /** Is this claim pattern a named resource (`@cargo`) rather than a path? Valid or not, it is never a path. */
 export function isResource(pattern: string): boolean {
 	return pattern.trim().startsWith("@");
@@ -176,6 +181,12 @@ export function namesGlobLiterally(canonical: string): boolean {
  */
 export function coversCheckout(pattern: string, root: string): boolean {
 	return !isResource(pattern) && absolutePattern(pattern, root) === absolutePattern(".", root);
+}
+
+/** What tells one session's claims apart: the pattern, and the checkout when it names one. The same
+ *  path in two worktrees is two files. A lock's key is its name. */
+export function claimKey(claim: { pattern: string; checkout?: string }): string {
+	return claim.checkout ? `${claim.checkout}\u0000${claim.pattern}` : claim.pattern;
 }
 
 /** A claim as it reads: its pattern, and the checkout it binds in when its owner named one. */

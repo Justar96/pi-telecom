@@ -84,8 +84,8 @@ It publishes:
 - its checkout and git branch;
 - its claims and locks, its place in a lock's line, and whom it waits for;
 - how many asks it owes, and `unread` when a message it was sent started no model reply;
-- the last 12 files it changed in the repository with pi's `edit` and `write` tools, and the
-  last 8 outside it.
+- the last 12 files it changed in the repository, and the last 8 outside it, with `edit` and
+  `write` or with [a shell command](#shell-commands).
 
 Telecom also names the pi session after its callsign and task (`» alpha · fix the upload test`),
 so `/resume`, the terminal title and pi's notifications say which agent a session is and what it
@@ -136,9 +136,9 @@ shows the first changed lines.
 
 ### The edit guard
 
-The guard checks `edit` and `write` calls against peers' `edit` and `write` changes. Changes made
-by `bash` (formatters, `sed -i`, `git checkout`) or an editor are not tracked. With no peers and
-no peer history for the file, it does nothing.
+The guard checks `edit` and `write` calls against peers' changes. Changes made in an editor are not
+tracked, and only some made by [a shell command](#shell-commands) are. With no peers and no peer
+history for the file, it does nothing.
 
 | Situation | `standard` (default) | `strict` | `off` |
 |---|---|---|---|
@@ -151,9 +151,27 @@ no peer history for the file, it does nothing.
 | editing a file a peer in another worktree also changed in its copy | allowed, with a ⚠ note once per peer and file | same | allowed |
 | a subagent inside its parent's claim, or the other way round | allowed | allowed | allowed |
 
+After a peer's change, reading part of the file is enough to `edit` it, but a `write` waits until the
+parts read add up to the whole file. Two edits a model writes in one message are one attempt: both are
+held back by a claim, and only a retry in a later message goes through.
+
 Every refusal says what happened and what to do next, with the exact `telecom` call when one
 helps. A `write` blocked twice by the same unread change goes through on the third try, with a ⚠
 note, so an agent is never stuck.
+
+### Shell commands
+
+Agents make many of their edits with a command: `sed -i`, a Python script, a heredoc. Telecom never
+holds a command back, since it cannot know what one will change. It compares the files the command
+mentions before and after it, and those that changed count as the agent's edits: they renew its
+claims, show on the board, give change notices and are known to the guard. The files an agent claims
+by name are compared too, so a formatter that names no file still renews those claims.
+
+A command that changed a file inside a teammate's claim gets a ⚠ note, and the owner is told.
+
+Not seen: a file whose path the command builds as it runs, one it does not mention (`git checkout`,
+a generator, a script in another file), and what a background process writes later. A file a peer
+changed while the command ran counts as the peer's. With no teammates, nothing is compared.
 
 ### Claims
 
@@ -185,8 +203,9 @@ is finished or to claim a folder in place of its files.
 
 A claim ends when it is released, when its session ends, or after 2 hours with no edit inside it
 (`PI_TELECOM_CLAIM_TTL_MIN`). The owner is told what expired, and peers it held back are told the
-paths are free. While its owner waits on a teammate who is still at work, a claim doesn't lapse
-(up to 12 hours).
+paths are free. While its owner waits on a teammate who is still at work, or on a process of its own,
+a claim doesn't lapse (up to 12 hours after it was last claimed). Time the machine spends asleep
+doesn't count.
 
 A claim can be tied to a process, such as a build or test run started in the background:
 
@@ -216,8 +235,27 @@ When the lock frees (released, holder left, or expired), the first in line gets 
 `📡 @cargo is yours now (charlie released it)`. Two agents taking a free lock at once settle on
 the earlier claim; the other goes back to the front of the line and is told.
 
+To pass a lock to one teammate in line, whoever stands before it:
+
+```
+telecom({ action: "release", paths: ["@cargo"], to: "golf" })
+```
+
+golf takes it at once and is woken. A teammate that isn't in line is refused: it would hold a lock it
+doesn't know of. If golf doesn't take it within 45 s, the line goes on.
+
+A lock can have room for several agents, such as two builds side by side:
+
+```
+telecom({ action: "claim", paths: ["@cargo"], slots: 2 })
+```
+
+Everyone on it must agree: the smallest `slots` among the holders and the claimant counts, and a claim
+without it is for one agent alone, so it waits until the lock is free. The line keeps its order: an
+agent that wants the lock alone isn't overtaken by those who would share it.
+
 A lock doesn't lapse while its holder is busy, or while the process it was claimed with runs (up
-to 12 hours). Once the holder is idle, it lapses the claim TTL after it was claimed. Edits don't
+to 12 hours after it was last claimed). Once the holder is idle, it lapses the claim TTL after it was claimed. Edits don't
 renew it; claiming it again does. To claim a path that starts with `@`, write `./@…`.
 
 ### Waits
@@ -235,6 +273,16 @@ that closes a wait cycle is pointed out once per cycle. If charlie stays idle fo
 message, the waiter is told once, with the call to nudge it. While a job charlie claimed with
 `pid` still runs, the end of its run and its idleness are neither: the agent is woken by the run
 that follows the job.
+
+An agent can also wait for a background process of its own, such as a build or a CI run:
+
+```
+telecom({ action: "status", message: "waiting for CI on #41", waitingFor: ["pid:48211"] })
+```
+
+It ends its run instead of polling, and is woken when the process exits. Meanwhile its claims don't
+lapse, and teammates waiting for it aren't told it has finished. For CI, run `gh run watch` in the
+background and wait for its pid. A pid that isn't running is refused.
 
 charlie's own `status` result, its board and its full brief say who waits on it. A lock handed
 over ends the taker's wait on its previous holder. A `status` without `waitingFor` keeps the
@@ -305,7 +353,7 @@ the extensions their agent lists. To give every subagent telecom, add it to
 ```
 
 or to `subagentOnlyExtensions` in one agent's definition. Each pays the tool's fixed prompt cost
-(about 950 cached tokens), so read-only subagents may not need it.
+(about 1,050 cached tokens), so read-only subagents may not need it.
 
 ## The `telecom` tool
 
@@ -316,9 +364,9 @@ or to `subagentOnlyExtensions` in one agent's definition. Each pays the tool's f
 | `ask` | `to` or `paths`, `message`, `cc?`, `timeoutSec?` | Asks one agent and returns at once; the answer arrives as a message that starts a turn. `cc` copies the question to agents who only need to know of it. With none within `timeoutSec` (default 1800 s, at most 3600 s), the asker is told. |
 | `reply` | `message`, `askId?`, `to?`, `unblocks?` | Answers an ask; `askId` is optional when only one is waiting, or when `to` names its asker. With `to` and no ask of theirs open, or with the handle of the agent's own ask, it goes as a message. |
 | `broadcast` | `message`, `paths?`, `scope?` | Messages every agent in the repository. Never starts a turn. |
-| `status` | `message`, `waitingFor?` | Sets the task peers see (up to 400 characters) and whom this agent waits for. |
-| `claim` | `paths`, `message?`, `queue?`, `pid?` | Claims paths or globs, or takes `@name` locks; a held lock is waited for in line (`queue: false` refuses instead), `pid` holds the claims while that process runs. |
-| `release` | `paths?` | Releases those claims (or all) and leaves a lock's line. Releasing nothing is fine. |
+| `status` | `message`, `waitingFor?` | Sets the task peers see (up to 400 characters) and whom this agent waits for: teammates, or its own processes (`pid:48211`). |
+| `claim` | `paths`, `message?`, `queue?`, `pid?`, `slots?` | Claims paths or globs, or takes `@name` locks; a held lock is waited for in line (`queue: false` refuses instead), `pid` holds the claims while that process runs, `slots` shares a lock. |
+| `release` | `paths?`, `to?` | Releases those claims (or all) and leaves a lock's line; `to` passes a lock to a teammate in line. Releasing nothing is fine. |
 | `log` | `paths?` | The team's recent history (see [Team log](#team-log)). |
 
 A `status` or `claim` result says what happened. How a claim, a lock, a line or a wait works is
@@ -417,12 +465,13 @@ Environment variables, read when a session starts or reconnects:
 ## Reliability
 
 - Telecom never changes the system prompt, the tool definitions or earlier
-  messages, so the prompt cache stays valid; it only appends. The tool adds about 950 cached
+  messages, so the prompt cache stays valid; it only appends. The tool adds about 1,050 cached
   prompt tokens per session.
-- A message leaves the inbox only once handled; after a crash it is delivered again
-  and handled once. `/reload` keeps the record and inbox, so peers don't see the session leave,
+- A message leaves the inbox only once handled; what a crashed session had not read is kept for a
+  day and delivered when it is resumed. One that arrives while pi summarizes the session (`/compact`,
+  `/tree`) is delivered after that. `/reload` keeps the record and inbox, so peers don't see the session leave,
   and keeps its callsign, claims, task and open asks.
-- If one session is open in two pi processes, the younger stops using
+- If one session is open in two pi processes, the younger never joins
   telecom (`telecom off (session open elsewhere)`).
 - Hooks catch their own errors and let the tool run (pi would treat a throw as a
   block). Each step of the background loop is caught on its own. A disposed session's record is
@@ -442,14 +491,14 @@ Environment variables, read when a session starts or reconnects:
 - A record lives as long as its process; on Linux the process start time must match
   too, so a reused pid isn't mistaken for a session. Subagents share their host's process and are
   also checked by heartbeat.
-- Paths are compared in canonical form: `@`, `~` and file URLs expanded, symlinks and
+- Paths are compared in canonical form: `~` and file URLs expanded, symlinks and
   junctions followed, and on macOS and Windows the OS's spelling used. Windows claims accept `/` or
   `\`, drive and UNC paths.
 
 ### Limits
 
-- Only changes made with pi's `edit` and `write` are tracked. A peer's `bash` changes give no
-  notice.
+- A change a peer's command makes to a file it doesn't mention gives no notice (see
+  [Shell commands](#shell-commands)).
 - "Near" is judged from files read or changed, claims, and messages; related code in other files
   doesn't count.
 - Any process of the same user can write to the inbox, the same boundary as the user's files.

@@ -5,7 +5,7 @@
  */
 import { join, resolve, sep } from "node:path";
 import type { PeerChange } from "./awareness.ts";
-import { claimMatcher, claimsOverlap, isResource, laneRelativePattern, matchesClaim } from "./glob.ts";
+import { claimKey, claimMatcher, claimsOverlap, isResource, laneRelativePattern, matchesClaim } from "./glob.ts";
 import type { InboundAsk } from "./ledger.ts";
 import { type PendingNotice, renderNotice } from "./notices.ts";
 import { displayPath, isWithin, laneIn, laneName, sameRepo } from "./project.ts";
@@ -202,12 +202,16 @@ export function createInbound(rt: Runtime, waiting: Waiting): Inbound {
 					);
 					return;
 				}
-				const contesting = rt.contesters.get(pattern) ?? new Map<string, string>();
+				// The event names the pattern alone, which this agent may hold in several worktrees.
+				const held = rt.self.claims.filter((c) => c.pattern === pattern);
+				const claim = held.find((c) => matchesClaim(path, c.pattern, c.checkout ?? rt.root())) ?? held[0];
+				const key = claim ? claimKey(claim) : pattern;
+				const contesting = rt.contesters.get(key) ?? new Map<string, string>();
 				contesting.set(env.from, env.fromCallsign);
-				rt.contesters.set(pattern, contesting);
+				rt.contesters.set(key, contesting);
 				rt.inject(
 					MESSAGE_TYPES.claim,
-					`**📡 ${env.fromCallsign} needs a path you claimed**\n\n${env.fromCallsign} tried to change ${displayPath(path, rt.root())}, inside your claim "${pattern}". They were asked to check with you first. If you no longer need the whole area, narrow or release it: telecom({ action: "release", paths: ["${pattern}"] }).`,
+					`**📡 ${env.fromCallsign} needs a path you claimed**\n\n${env.fromCallsign} tried to change ${displayPath(path, rt.root())}, inside your claim "${pattern}". They were asked to check with you first. If you no longer need the whole area, narrow or release it: telecom({ action: "release", paths: [${JSON.stringify(claim?.checkout ? join(claim.checkout, pattern) : pattern)}] }).`,
 					{ ...peer, tone: "warning" },
 					"passive",
 				);
@@ -237,7 +241,7 @@ export function createInbound(rt: Runtime, waiting: Waiting): Inbound {
 				const patterns = rest.join(", ");
 				rt.inject(
 					MESSAGE_TYPES.claim,
-					`**📡 ${env.fromCallsign} released ${patterns}**\n\nYou can work there now.`,
+					`**📡 ${event.data.expired ? `${env.fromCallsign}'s claim on ${patterns} expired` : `${env.fromCallsign} released ${patterns}`}**\n\nYou can work there now.`,
 					peer,
 					"passive",
 				);

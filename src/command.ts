@@ -208,13 +208,13 @@ export function registerCommand(rt: Runtime, life: Lifecycle, inbound: Inbound):
 				return;
 			}
 			case "release": {
-				const names = me.claims.map((c) => c.pattern);
-				if (names.length === 0) {
+				const released = me.claims;
+				if (released.length === 0) {
 					say("no claims to release");
 					return;
 				}
-				const told = rt.releaseClaims(me, names);
-				say(`released ${plural(names.length, "claim")}${told.length ? ` — told ${told.join(", ")}` : ""}`);
+				const told = rt.releaseClaims(me, released);
+				say(`released ${plural(released.length, "claim")}${told.length ? ` — told ${told.join(", ")}` : ""}`);
 				return;
 			}
 			default:
