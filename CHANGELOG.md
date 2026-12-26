@@ -6,6 +6,53 @@ All notable changes to `@justar_96/pi-telecom`. The format follows
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-27
+
+Run `/reload` in every open session after updating: an older one does not know shared and passed-on locks,
+and could take one out of turn.
+
+### Added
+
+- **Files changed with a shell command count as edits.** Agents make most of their edits with `sed -i` or
+  a script in a command, and telecom saw none of them: claims expired under agents at work in them, and
+  no teammate was told. The files a command mentions are now compared before and after it. A changed one
+  renews its claim, shows on the board, gives change notices and is known to the edit guard. A command is
+  never held back; one that changed a file inside a teammate's claim gets a note, and the owner is told.
+- **Wait for a process without polling:** `status` with `waitingFor: ["pid:48211"]`. The agent ends its
+  run and is woken when its build, or a `gh run watch`, exits. Meanwhile its claims stay, and teammates
+  waiting for it are not told it has finished.
+- **Pass a lock on:** `release` with `to` gives it to one teammate in line, whoever stands before it.
+- **Share a lock:** `claim` with `slots: 2` lets two agents hold it at once, when both say so.
+- `npm run audit` takes `--since` and `--until`, reads oh-my-pi's sessions too, and counts lock waits,
+  shell edits, and claims that expired although a command wrote inside them.
+
+### Changed
+
+- Paths are read as pi's tools read them since 1.11: a leading `@` belongs to the name, as in
+  `@types/node.d.ts`. It was dropped, so such a file was confused with `types/node.d.ts`.
+- Folded blocks name the key that expands them.
+- A claim is kept for up to 12 hours after it was last claimed, not after it was first claimed: an agent
+  that kept one lock across many jobs lost it in the middle of one.
+- Live tests run on Claude Sonnet 5.6 and GPT-6.2 Sol only.
+
+### Fixed
+
+- **Messages lost.** What a crashed session had not read was deleted; it is delivered when the session is
+  resumed. A session opened in a second terminal took messages meant for the first. A message that
+  arrived during a manual `/compact` never woke the agent.
+- **Locks handed on too early.** After the machine slept, a lock went to the next in line although its
+  job was still running.
+- Reading part of a file a peer changed no longer clears the way for overwriting all of it.
+- Two edits to a claimed file in one message: the second went through as if the agent had insisted.
+- A relative claim still guards the worktree its owner was editing after a `/reload`.
+- After going back with `/tree`, an agent is briefed again, and must read what a peer changed again.
+- Agents a claim held back are told when it expires, as the guide said.
+- The same path claimed in two worktrees is two claims. The second was dropped without a word, and
+  claiming or releasing one replaced or released the other.
+- A claim made through a symlink inside the repository guards the file it leads to.
+- In oh-my-pi, edits in its default format and edits of several files are checked and announced; before,
+  the guard did not see them.
+
 ## [0.11.0] - 2026-12-17
 
 ### Added
