@@ -86,8 +86,8 @@ function named(peer: Presence): string {
 	return peer.formerly ? `${peer.callsign} (was ${peer.formerly})` : peer.callsign;
 }
 
-function label(peer: Presence, viewer: Presence, peers: readonly Presence[]): string {
-	const name = peer.name && peer.name !== peer.callsign ? ` "${clip(peer.name, 30)}"` : "";
+function label(peer: Presence, viewer: Presence, peers: readonly Presence[], brief = false): string {
+	const name = !brief && peer.name && peer.name !== peer.callsign ? ` "${clip(peer.name, 30)}"` : "";
 	let role = "";
 	if (peer.role === "child") {
 		const parent = peer.parent === viewer.id ? viewer : peers.find((p) => p.id === peer.parent);
@@ -210,7 +210,10 @@ function describePeer(
 		);
 		state += `, waiting on ${on.join(", ")}${peer.waitingSince ? ` (asked ${ago(peer.waitingSince, now)})` : ""}`;
 	}
-	lines.push(`• ${label(peer, viewer, opts.peers ?? [])} [${state}]${branch}${where}${you}  id ${shortId(peer.id)}`);
+	// One routing address per peer in the brief. A second identifier can end up in handoffs
+	// as the owner of a task. The full board keeps ids for disambiguation across projects.
+	const id = opts.brief ? "" : `  id ${shortId(peer.id)}`;
+	lines.push(`• ${label(peer, viewer, opts.peers ?? [], opts.brief)} [${state}]${branch}${where}${you}${id}`);
 	if (peer.task) lines.push(`    task: ${opts.brief ? briefTask(peer.task) : peer.task}${peer.taskAt ? ` (${ago(peer.taskAt, now)})` : ""}`);
 	// Declared waits and places in line for a lock: what holds this agent up.
 	const waits = [...callsignsOf(peer.blockedOn ?? [], opts.peers ?? [], viewer.id), ...jobNames(peer)];
@@ -281,6 +284,10 @@ export interface BoardInput {
 	inboundAsks: ReadonlyArray<{ id: string; fromCallsign: string; text: string }>;
 }
 
+function addressLabel(self: Presence): string {
+	return /^\d+$/.test(self.callsign) ? "session number" : "callsign";
+}
+
 /** The full board: the `telecom` tool's `board` action and the `/telecom` command. */
 export function renderBoard(input: BoardInput): string {
 	const { self, scope } = input;
@@ -295,8 +302,8 @@ export function renderBoard(input: BoardInput): string {
 				: `in ${root}`;
 	lines.push(
 		others.length === 0
-			? `📡 You are ${self.callsign}. No other agent is live ${where}.`
-			: `📡 You are ${self.callsign}. ${plural(others.length, "other agent")} live ${where}:`,
+			? `📡 Your ${addressLabel(self)} is ${self.callsign}. No other agent is live ${where}.`
+			: `📡 Your ${addressLabel(self)} is ${self.callsign}. ${plural(others.length, "other agent")} live ${where}:`,
 	);
 	for (const peer of others.slice(0, MAX_LISTED)) lines.push(...describePeer(peer, self, { peers: input.peers, waits: true, live: true }));
 	if (others.length > MAX_LISTED) lines.push(`… and ${others.length - MAX_LISTED} more`);
@@ -569,9 +576,9 @@ export function renderBrief(
 		.join(" · ");
 	if (!previous && units.length === 0) return { text: null, summary, state: { peers: new Map(), fullAt: 0, toldAt: 0 } };
 	const parent = self.parent ? peers.find((p) => p.id === self.parent) : undefined;
-	const you = `you are "${self.callsign}"${parent ? `, a subagent of ${parent.callsign}` : ""}`;
-	// Its own context calls it by the old word, and so do messages it sent: said in a full brief.
-	const renamed = self.formerly ? ` (you were "${self.formerly}" before; that name may be another agent's now)` : "";
+	const address = `your ${addressLabel(self)} is ${self.callsign}${parent ? ` (subagent of ${parent.callsign})` : ""}`;
+	// Earlier messages may still use the old address even after someone else takes it.
+	const renamed = self.formerly ? ` (formerly ${self.formerly}, which may now belong to another session)` : "";
 
 	if (!previous || (units.length > 0 && previous.fullAt === 0)) {
 		const described = units.filter((u) => relevant.has(u.peer.id)).slice(0, MAX_DESCRIBED);
@@ -580,7 +587,7 @@ export function renderBrief(
 		const folded = units.reduce((n, u) => n + u.subagents.length, 0);
 		const others = `${plural(units.length, "other agent")}${folded > 0 ? ` (and ${plural(folded, "subagent")})` : ""}`;
 		const lines = [
-			`📡 Telecom — ${you}${renamed}. ${others} ${units.length === 1 && folded === 0 ? "is" : "are"} working in this ${
+			`📡 Telecom — ${address}${renamed}. ${others} ${units.length === 1 && folded === 0 ? "is" : "are"} working in this ${
 				units.some((u) => u.peer.projectRoot !== self.projectRoot) ? "repository" : "project"
 			} right now:`,
 		];
@@ -717,7 +724,7 @@ export function renderBrief(
 	state.toldAt = now;
 	const head =
 		units.length === 0
-			? `📡 Telecom — team update: you ("${self.callsign}") are now the only agent in this project.`
-			: `📡 Telecom — team update (${you}):`;
+			? `📡 Telecom — team update (${address}): no other agents remain in this project.`
+			: `📡 Telecom — team update (${address}):`;
 	return { text: [head, ...changes].join("\n"), summary, state };
 }

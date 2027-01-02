@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 import { afterEach, test } from "node:test";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { findProjectRoot, findRepo } from "../src/project.ts";
-import { agentColor, HangingText, MESSAGE_TYPES, oneRow, paintCallsigns, PLAIN, proseStyler, registerRenderers, styleBoard } from "../src/render.ts";
+import { agentColor, boardCallsigns, HangingText, MESSAGE_TYPES, oneRow, paintCallsigns, PLAIN, proseStyler, registerRenderers, styleBoard } from "../src/render.ts";
 import { TOOL_SPEC } from "../src/tool.ts";
 import { escapeRegExp } from "../src/util.ts";
 import { COMMANDS, helpText, statusText, widgetLines } from "../src/view.ts";
@@ -186,9 +186,16 @@ test("render: a peer's message, this agent's own send and an answer all draw Mar
 	assert.match(reply(true), /reply · ask-44k-mwz1a86i-cx552/);
 });
 
+test("render: find the viewer's callsign in current and saved headers", () => {
+	assert.deepEqual(boardCallsigns("📡 Your session number is 42."), ["42"]);
+	for (const header of ["Your callsign is ops-2.", "Telecom — your callsign is ops-2.", "You are ops-2.", 'Telecom — you are "ops-2".']) {
+		assert.deepEqual(boardCallsigns(`📡 ${header}`), ["ops-2"]);
+	}
+});
+
 test("render: the board shows a dot per state and marks this agent", () => {
 	const board = [
-		"📡 You are alpha. 2 other agents live in /work/p:",
+		"📡 Your callsign is alpha. 2 other agents live in /work/p:",
 		"• bravo [busy] on main  id 0000b",
 		"    task: tests",
 		"• charlie [unresponsive, last seen 9m ago]  id 0000c",
@@ -205,7 +212,7 @@ test("render: the board shows a dot per state and marks this agent", () => {
 
 test("render: the board is a tree — this agent first, subagents under their parent, waits and locks set apart", () => {
 	const board = [
-		"📡 You are alpha. 3 other agents live in /work/p:",
+		"📡 Your callsign is alpha. 3 other agents live in /work/p:",
 		"• bravo [busy · bash 4m] on fix/upload  in worktree /wt/upload  id 0000b",
 		"    task: the upload test (2m ago)",
 		"    claims: test/**, src/upload/{a.ts,b.ts} — retry work that takes a while to explain in full",
@@ -230,7 +237,7 @@ test("render: the board is a tree — this agent first, subagents under their pa
 	const callsigns = ["alpha", "bravo", "delta", "bravo-1", "alpha-1"];
 	const rows = new HangingText(styleBoard(PLAIN, board, callsigns, { title: true })).render(60);
 	assert.deepEqual(rows, [
-		"You are alpha. 3 other agents live in /work/p:",
+		"Your callsign is alpha. 3 other agents live in /work/p:",
 		"● alpha (you)  busy · main  id 0000a",
 		"│ task      login (just now)",
 		"└─ ○ alpha-1  idle  id 000a1",
@@ -397,6 +404,8 @@ test("render: the short claim, lock, queue and status results show what happened
 	assert.equal(show("status", "status set · waiting for bravo", { task: "set", waitingFor: ["bravo"], waits: "declared" }), "✓ status set · waiting for bravo");
 	assert.equal(show("status", "task unchanged · no longer waiting for anyone", { task: "unchanged", waits: "cleared" }), "✓ task unchanged · no longer waiting for anyone");
 	assert.equal(show("status", `status set — peers see: ${"x ".repeat(40)}…`, { task: "set" }), "✓ status set");
+	assert.equal(show("claim", "moved behind bravo in line for @cargo.", { ...queued, behind: "bravo" }), "◌ queued for @cargo, behind bravo");
+	assert.match(show("status", "status set\nProcess 7 is not running…", { task: "set", finished: [7] }), /^✓ status set\n\s*! process 7 is not running\.$/);
 	assert.match(show("status", "status set\nbravo waits for you.", { task: "set", waiters: ["bravo"] }), /^✓ status set\n\s*! bravo waits for you\.$/);
 });
 
@@ -534,7 +543,7 @@ test("/telecom in the TUI: a live board panel; tab switches to the machine, w th
 	const panel = ui.shown.component;
 	const text = () => panel.render(90).join("\n");
 	assert.match(text(), /Telecom/);
-	assert.match(text(), /You are alpha\. 1 other agent live/);
+	assert.match(text(), /Your callsign is alpha\. 1 other agent live/);
 	assert.match(text(), /● bravo|○ bravo/);
 	assert.match(text(), /tab switch view · w widget · esc close/);
 	for (const line of panel.render(90)) assert.ok(visibleWidth(line) <= 90);
@@ -556,7 +565,7 @@ test("/telecom in omp's TUI: the panel draws, scrolls and closes with omp's own 
 	const ui = asTui(a, "omp");
 	const command = a.command("");
 	await eventually(() => assert.ok(ui.shown.component, "the panel opened"));
-	assert.match(ui.shown.component.render(90).join("\n"), /You are alpha/);
+	assert.match(ui.shown.component.render(90).join("\n"), /Your callsign is alpha/);
 	ui.shown.component.handleInput("\t");
 	assert.match(ui.shown.component.render(90).join("\n"), /live on this machine/);
 	ui.shown.component.handleInput("\x1b");

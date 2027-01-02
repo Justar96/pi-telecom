@@ -500,8 +500,8 @@ function auditPassive(entries) {
 	}
 }
 
-/** An entry of `waitingFor` that names a process (`pid:48211`), not a teammate. */
-const isProcess = (name) => typeof name === "string" && /^pid:\s*\d+$/i.test(name.trim());
+/** An entry of `waitingFor` that names a process (`pid:48211`, `pid:48211 develop CI`), not a teammate. */
+const isProcess = (name) => typeof name === "string" && /^pid:\s*\d+(\s|$)/i.test(name.trim());
 
 /** Declared waits in one session: the calls that declare, clear and end them, telecom's news of an
  *  awaited teammate, and what an idle agent did in the run a teammate's finished run started. A wait
@@ -542,6 +542,7 @@ function auditWaits(entries, results) {
 						p.n++;
 						if (names) p.mixed++;
 						if (refused) p.refused++;
+						if (result?.details?.finished?.length) p.finished++;
 					}
 					if (!counted || !names) {
 						if (counted && !process) w.cleared.n++;
@@ -1380,7 +1381,7 @@ const sum = {
 	},
 	/** Lock name → how long each wait for it took, in ms. */
 	lockWaits: new Map(),
-	processWaits: { n: 0, mixed: 0, refused: 0, code: 0 },
+	processWaits: { n: 0, mixed: 0, refused: 0, finished: 0, code: 0 },
 	shell: { edits: 0, writes: 0, forms: { inPlace: 0, python: 0, heredoc: 0, powershell: 0 }, unread: 0, expired: 0, expiredWritten: 0 },
 	promptTasks: { first: [], afterStatus: [], afterPrompt: [] },
 	messages: {
@@ -1608,6 +1609,7 @@ line("send / reply marked unblocks: true (refused)", `${waits.unblocks.send} / $
 const processes = sum.processWaits;
 line("status calls waiting for a process (pid:…), refused", `${processes.n}, ${processes.refused}${code(processes.code)}`);
 line("  naming teammates too (counted above as well)", processes.mixed);
+line("  naming one that had finished (refused before 0.13)", processes.finished);
 line("news of an awaited teammate: it finished its run", waits.news.finished);
 line("  it left", waits.news.left);
 line("  it is idle 30 min / has not acted on a message", `${waits.news.idle} / ${waits.news.unread}`);

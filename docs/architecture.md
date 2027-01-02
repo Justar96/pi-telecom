@@ -52,7 +52,7 @@ Keep it current: a behaviour change updates the section it touches, in the same 
 ## Identity and the task over a restart
 
 - **Callsigns.** Every `pi` opens a new session before its human resumes one, and that session
-  takes the first free word. A top-level session publishes `provisional` (optional): `true` until
+  takes the first free word by default. A top-level session publishes `provisional` (optional): `true` until
   something runs in it (`hasRun` at connect, then `Runtime.settleIn`) or its human names it
   (`chosen` in the `telecom-callsign` entry). A session that has run takes its preferred word back
   from provisional holders (`reclaimable`), which yield on their next refresh (`mustYield`).
@@ -60,6 +60,16 @@ Keep it current: a behaviour change updates the section it touches, in the same 
   a record without it is an older telecom, and that pair goes by age. A session renamed after it
   had run publishes `formerly` (only a word it held itself: a fork copies its parent's entries),
   shown on the board, in full briefs and in its join entry.
+- **Numbers.** With `PI_TELECOM_NUMBERS=1`, `pickCallsign` starts at a two-digit number derived
+  from the random end of the session ID and advances until it finds a free address. The number
+  is the existing `callsign` string. The wire, collision checks, reload handoff and persistence
+  all use it directly. A fork ignores inherited addresses in this mode. Children take their own
+  numbers and still publish `parent`. Explicit and saved addresses retain priority.
+- **Attribution.** A brief gives each peer one address. The board keeps human session names
+  and short IDs for disambiguation. Models sometimes copied the ID into an ownership table
+  even when told to omit callsigns. The static tool description reserves addresses and IDs
+  for coordination and suggests project roles for ownership, even on omp runs without a brief.
+  Telecom doesn't filter output. An issue number can match a session number.
 - **`recent`** keeps `RECENT_CAP` edits inside the repository and `RECENT_OUTSIDE_CAP` outside,
   counted apart: `checkoutsOf` reads the former, and notes written elsewhere must not push them
   out.
@@ -221,6 +231,10 @@ The footer is set only when its text changes: every `setStatus` redraws the TUI.
   same write that drops the claim, so no refresh sees the lock free without it. `nextInLine` puts that
   session first while it stands in line and responds, for `HANDING_MS`. Only a session in line can be
   named: one that did not ask would hold a lock it does not know of.
+- **Stepping back** (`claim` with `behind`, `stepBehind`). The agent sets its own `queued` entry's `since`
+  to just after the named waiter's, before the lock is checked (or the first in line for a free lock would take
+  it). Places are only ever times, so older telecoms follow the new order, and a place only gets later:
+  nobody gets ahead this way, and nobody moves another session.
 - **Slots** (`Claim.slots`, `QueueEntry.slots`). The smallest number among the holders and the
   claimant counts (`fitsBeside`), absent being one, so nobody shares a lock with an agent that did not
   agree to. `lostRaces` admits claims in order while they fit. The line stays strictly first come,
@@ -256,7 +270,9 @@ The footer is set only when its text changes: every `setStatus` redraws the TUI.
   end and its idleness are neither: the work goes on, as `atWork` counts it for claims.
 - The first message from the awaited teammate that leaves the wait in place carries
   `stillWaitingNote`, once per declared wait (again after a new declaration or a compaction).
-- **A process** (`waitingFor: ["pid:48211"]`, published as `jobs`): `checkJobs` looks at it on every
+- **A process** (`waitingFor: ["pid:48211 develop CI"]`, published as `jobs`, the words as `note`): one that no
+  longer runs is left out and named in the result, and the rest of the call stands (refusing it lost the
+  new task of calls made seconds after a short job ended). `checkJobs` looks at it on every
   tick, and its exit is a `wake`, told in one notice with the claims that process kept
   (`releaseExited`). While it runs, the agent counts as at work for whoever waits on it.
 - **Cycles.** `declare` names a closed cycle once per cycle (`cyclesTold`). A cycle is told again

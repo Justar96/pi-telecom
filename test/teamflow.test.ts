@@ -355,6 +355,7 @@ test("status and messages: a leading own callsign is dropped; peers already see 
 	assert.equal(withoutSelfName("alpha → golf, three verdicts:", "alpha"), "three verdicts:");
 	assert.equal(withoutSelfName("alpha → bravo and delta: go", "alpha"), "go");
 	assert.equal(withoutSelfName("alpha (lead): plan", "alpha"), "alpha (lead): plan", "anything else is kept");
+	assert.equal(withoutSelfName("17:30 UTC", "17"), "17:30 UTC");
 	assert.equal(withoutSelfName("alphabet: soup", "alpha"), "alphabet: soup");
 	assert.equal(withoutSelfName("alpha:", "alpha"), "alpha:", "nothing left: kept whole");
 });

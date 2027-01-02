@@ -19,8 +19,10 @@ export interface TelecomConfig {
 	 *  the limit still arrive, passively, so a chatty peer cannot burn this agent's tokens. 0 = never
 	 *  wake automatically (asks and explicit human team tasks still wake). */
 	maxWakesPerMinute: number;
-	/** Fixed callsign for this session, instead of the next free NATO word. */
+	/** Fixed address for this session. */
 	callsign: string | undefined;
+	/** Use numbers for automatic addresses, including subagents. */
+	numbers: boolean;
 	/** Start disconnected unless this session has an explicit command override. */
 	disabled: boolean;
 	/** Claim time-to-live without activity, in milliseconds. */
@@ -39,6 +41,7 @@ export const ENV = {
 	askTimeout: "PI_TELECOM_ASK_TIMEOUT_MS",
 	maxWakes: "PI_TELECOM_MAX_WAKES",
 	callsign: "PI_TELECOM_CALLSIGN",
+	numbers: "PI_TELECOM_NUMBERS",
 	disable: "PI_TELECOM_DISABLE",
 	claimTtl: "PI_TELECOM_CLAIM_TTL_MIN",
 	sessionName: "PI_TELECOM_SESSION_NAME",
@@ -87,6 +90,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): TelecomConfig 
 		askTimeoutMs: Math.min(positive(env[ENV.askTimeout], DEFAULT_ASK_TIMEOUT_MS), MAX_ASK_TIMEOUT_MS),
 		maxWakesPerMinute: Math.floor(nonNegative(env[ENV.maxWakes], DEFAULT_MAX_WAKES)),
 		callsign: callsign && CALLSIGN_PATTERN.test(callsign) ? callsign : undefined,
+		numbers: truthy(env[ENV.numbers]),
 		disabled: truthy(env[ENV.disable]),
 		claimTtlMs: positive(env[ENV.claimTtl], DEFAULT_CLAIM_TTL_MIN) * 60_000,
 		sessionName: !falsy(env[ENV.sessionName]),

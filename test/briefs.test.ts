@@ -6,11 +6,33 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
-import { makeProject, makeWorktree, SCRATCH, session, stopSessions } from "./harness.ts";
+import { eventually, makeProject, makeWorktree, PASSIVE, SCRATCH, session, stopSessions } from "./harness.ts";
 
 afterEach(stopSessions);
 
 const CONTACT_WINDOW_MS = 30 * 60_000;
+
+test("briefs: three sessions can distinguish their own callsign, the recipient and a copy even with identical tasks", async () => {
+	const proj = makeProject("p-briefs-addresses");
+	const a = await session(proj);
+	const b = await session(proj);
+	const c = await session(proj);
+	await b.tool({ action: "status", message: "review the migration" });
+	await c.tool({ action: "status", message: "review the migration" });
+	await b.tool({ action: "claim", paths: ["schema.sql"] });
+	await c.tool({ action: "claim", paths: ["rollback.sql"] });
+	const full = (await a.prompt("prepare release notes"))?.message?.content ?? "";
+	assert.match(full, /^📡 Telecom — your callsign is alpha\. 2 other agents/);
+	assert.match(full, /• bravo .*\n +task: review the migration.*\n +claims: schema\.sql/);
+	assert.match(full, /• charlie .*\n +task: review the migration.*\n +claims: rollback\.sql/);
+	await a.tool({ action: "send", to: "charlie", cc: "bravo", message: "Check rollback before release" });
+	await eventually(() => {
+		assert.match(c.sentOf("telecom-message")[0]?.content ?? "", /Message from alpha — cc: bravo/);
+		assert.match(b.sentOf("telecom-message")[0]?.content ?? "", /Message from alpha — to charlie; cc: you/);
+	});
+	assert.deepEqual(c.sentOf("telecom-message")[0]?.options, { triggerTurn: true });
+	assert.deepEqual(b.sentOf("telecom-message")[0]?.options, PASSIVE);
+});
 
 /** Run `fn` with the clock `ms` ahead: how a contact from long ago looks, without waiting for it. */
 async function inTheFuture<T>(ms: number, fn: () => Promise<T>): Promise<T> {

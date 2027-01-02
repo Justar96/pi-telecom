@@ -317,7 +317,7 @@ test("queue: claiming a held lock waits in line without being asked to, says it 
 	// Nearly every refusal of a held lock was followed by the same claim with queue: true.
 	const first = await b.tool({ action: "claim", paths: ["@cargo"] });
 	assert.ok(!first.isError, first.text);
-	assert.match(first.text, /^queued for @cargo, held by alpha since just now \(idle\) — release build\. Not yours yet\. You get it, and are woken, when it frees, so there is nothing to poll\. Leave the line with telecom\(\{ action: "release", paths: \["@cargo"\] \}\)\.$/);
+	assert.match(first.text, /^queued for @cargo, held by alpha since just now \(idle\) — release build\. Not yours yet\. You get it, and are woken, when it frees, so there is nothing to poll\. Leave the line with telecom\(\{ action: "release", paths: \["@cargo"\] \}\), or let a teammate in it go first: claim again with `behind` naming them\.$/);
 	assert.deepEqual(first.details.queued, ["@cargo"]);
 	assert.equal(first.details.refused, undefined);
 	assert.deepEqual(published(b)?.claims, []);
@@ -371,6 +371,57 @@ test("queue: a release hands the lock to the first in line and wakes it; the res
 	// departure, names bravo. Never alpha, who held it before bravo and is still here: on a loaded
 	// machine charlie may read alpha's old release event only after bravo took the lock and left.
 	assert.match(lockMessages(c)[0]?.content ?? "", /@cargo is yours now \(bravo (left|released it)\)/);
+});
+
+test("behind: a waiter lets a teammate go first and stands right after it, never ahead of where it was; the lock follows the new order", async () => {
+	const proj = makeProject("p-lock-behind");
+	const [a, b, c, d] = [await session(proj), await session(proj), await session(proj), await session(proj)];
+	await a.tool({ action: "claim", paths: ["@cargo"] });
+	for (const s of [b, c, d]) {
+		await s.tool({ action: "claim", paths: ["@cargo"] });
+		await sleep(5);
+	}
+	const stepped = await b.tool({ action: "claim", paths: ["@Cargo"], behind: "charlie" });
+	assert.ok(!stepped.isError, stepped.text);
+	assert.match(stepped.text, /^moved behind charlie in line for @cargo\.\nqueued for @cargo, held by alpha[^\n]*; ahead of you: charlie\. Not yours yet\./);
+	assert.deepEqual([stepped.details.queued, stepped.details.behind], [["@cargo"], "charlie"]);
+	assert.match((await a.tool({ action: "board" })).text, /@cargo — you \(queue: charlie, bravo, delta\)/, "delta keeps its place behind both");
+	// Naming a teammate already ahead, or the holder, moves nobody: it is no way forward.
+	for (const behind of ["charlie", "alpha"]) {
+		const again = await d.tool({ action: "claim", paths: ["@cargo"], behind });
+		assert.ok(!again.isError, again.text);
+		assert.doesNotMatch(again.text, /moved/);
+		assert.match(again.text, /ahead of you: charlie, bravo\./);
+	}
+	await a.tool({ action: "release" });
+	await eventually(() => assert.deepEqual(published(c)?.claims.map((cl) => cl.pattern), ["@cargo"]));
+	assert.equal(lockMessages(b).length, 0);
+	await c.tool({ action: "release" });
+	await eventually(() => assert.equal(lockMessages(b).length, 1));
+	assert.equal(lockMessages(d).length, 0);
+});
+
+test("behind: refused with what to do when there is no such place in line, and then nothing is claimed", async () => {
+	const proj = makeProject("p-lock-behind-no");
+	const [a, b] = [await session(proj), await session(proj)];
+	await session(proj);
+	await a.tool({ action: "claim", paths: ["@cargo"] });
+	await b.tool({ action: "claim", paths: ["@cargo"] });
+	const place = published(b)?.queued;
+	const refused = async (s: Session, params: Record<string, unknown>, why: RegExp) => {
+		const result = await s.tool({ action: "claim", paths: ["@cargo", "src/**"], ...params });
+		assert.ok(result.isError, result.text);
+		assert.match(result.text, why);
+		assert.match(result.text, /Nothing was changed\.$/);
+	};
+	await refused(b, { behind: "charlie" }, /charlie is not in line for @cargo, so there is no place behind it\. Have it claim first: telecom\(\{ action: "send", to: "charlie"/);
+	await refused(a, { behind: "bravo" }, /you hold @cargo[^\n]*telecom\(\{ action: "release", paths: \["@cargo"\], to: "bravo" \}\)/);
+	await refused(b, { behind: "bravo" }, /`behind` names you/);
+	await refused(b, { behind: "nobody" }, /no live agent answers to "nobody"/);
+	await refused(b, { behind: "alpha", queue: false }, /queue: false asks for none/);
+	await refused(b, { behind: "alpha", paths: ["src/**"] }, /`paths` names none/);
+	assert.deepEqual(published(b)?.queued, place);
+	assert.deepEqual(published(b)?.claims, []);
 });
 
 test("queue: a holder claiming its lock again while others are in line renews it; it is not told the lock is the first waiter's", async () => {

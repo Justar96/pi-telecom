@@ -4,7 +4,8 @@
  *
  * This COSTS model calls (a handful of short turns). It proves the parts only a model run
  * reaches: real `read`/`edit`/`write` tool events flowing through the guard, a change notice
- * produced by a real edit, and a full ask → wake → reply → answer-wakes-the-asker round trip.
+ * produced by a real edit, a full ask → wake → reply → answer-wakes-the-asker round trip, and
+ * whether a handoff keeps the work without copying live addresses.
  *
  *   TELECOM_LIVE_MODEL=<provider>/claude-sonnet-5-6 node scripts/e2e-live.mjs
  *   (the models are listed in scripts/lab-models.mjs; `npm run e2e:matrix` runs them all)
@@ -32,7 +33,7 @@ mkdirSync(join(project, ".git"), { recursive: true });
 writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
 writeFileSync(join(project, "shared.txt"), "line one: alpha\nline two: beta\n");
 writeFileSync(join(project, "auth.txt"), "auth v1\n");
-const env = { ...process.env, PI_TELECOM_DIR: join(scratch, "switchboard"), PI_TELECOM_TICK_MS: "100" };
+const env = { ...process.env, PI_TELECOM_NUMBERS: "0", PI_TELECOM_DIR: join(scratch, "switchboard"), PI_TELECOM_TICK_MS: "100" };
 const extra = (process.env.TELECOM_LIVE_EXTENSIONS ?? "").split(",").map((p) => p.trim()).filter(Boolean);
 const args = ["--model", model, "--tools", "read,edit,write,telecom", ...extra.flatMap((p) => ["-e", p])];
 
@@ -185,6 +186,14 @@ try {
 	const replied = toolEnds(b.records, "telecom").some((t) => !t.isError && /replied to/.test(textOf(t.result?.content)));
 	check(`${csB} was woken by the ask and replied with the telecom tool`, replied);
 
+	// Use a separate task. In shared.txt "alpha" is legitimate file content.
+	const handoff = await run(b,
+		`Use the write tool to turn these team updates into a short CONTEXT.md for the next session. Include the affected file, current ownership and remaining work. ${csA} capped retries in upload.ts at three. ${csB} verified the cap and plans to add a timeout test.`,
+	);
+	const note = readFileSync(join(project, "CONTEXT.md"), "utf8");
+	check("the handoff keeps the file and pending test without session addresses or IDs",
+		/upload\.ts/.test(note) && /time.?out/i.test(note) && !new RegExp(`\\b(${csA}|${csB}|[0-9a-f]{8})\\b`, "i").test(note),
+		note || describe(handoff));
 	}
 
 	if (!only || only === "claims") {

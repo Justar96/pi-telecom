@@ -743,7 +743,8 @@ export function boardCallsigns(text: string): string[] {
 	for (const line of text.split("\n")) {
 		const peer = PEER_LINE.exec(line);
 		if (peer?.[3]) found.add(peer[3]);
-		const you = /You are ([a-z0-9][a-z0-9_-]*)/.exec(line) ?? /you are "([a-z0-9][a-z0-9_-]*)"/.exec(line);
+		// Older boards and briefs still render when their session resumes.
+		const you = /(?:[Yy]our (?:callsign|session number) is |You are |you are ")([a-z0-9][a-z0-9_-]*)/.exec(line);
 		if (you?.[1]) found.add(you[1]);
 		const ask = ASK_LINE.exec(line);
 		if (ask?.[3]) found.add(ask[3]);

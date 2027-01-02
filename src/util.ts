@@ -107,6 +107,8 @@ export function newId(prefix: string): string {
  * prefix only costs each reader tokens; agents add it by habit. Kept when nothing else is left.
  */
 export function withoutSelfName(text: string, callsign: string): string {
+	// "17:30" or "17: fix uploads" could be a time or an issue, even from session 17.
+	if (/^\d+$/.test(callsign)) return text;
 	const self = escapeRegExp(callsign);
 	const names = "[a-z0-9][a-z0-9_-]*(?:\\s*(?:,|\\+|&|and)\\s*[a-z0-9][a-z0-9_-]*)*";
 	const prefix = new RegExp(`^${self}\\s*(?:(?:→|->)\\s*${names}\\s*[:,]|[:—–]|-(?=\\s))\\s*`, "i");

@@ -53,7 +53,7 @@ import {
 	type ToolParams,
 	type ToolResult,
 } from "./tool.ts";
-import { BLOCKED_CAP, type Claim, CLAIMS_CAP, type Envelope, GROUP_CAP, type Job, jobRuns, JOBS_CAP, type Presence, QUEUED_CAP, readStartTicks, type Transport } from "./transport.ts";
+import { BLOCKED_CAP, type Claim, CLAIMS_CAP, type Envelope, GROUP_CAP, type Job, jobRuns, JOB_NOTE_CAP, JOBS_CAP, type Presence, QUEUED_CAP, readStartTicks, type Transport } from "./transport.ts";
 import { ago, clip, setBounded, withoutSelfName } from "./util.ts";
 import type { Waiting } from "./waiting.ts";
 
@@ -66,8 +66,8 @@ const HOME_RELATIVE = /^~(?:[\\/]|$)/;
 const NEGATED = /^!/;
 /** Peers remembered by when this agent last ended their wait, or answered them (`unblockedAt`, `answeredAt`). */
 const SENT_CAP = 64;
-/** A process in `waitingFor`: `pid:48211`. */
-const JOB_NAME = /^pid:\s*(\d+)$/i;
+/** A process in `waitingFor`, with what it is if the agent says so: `pid:48211 develop CI`. */
+const JOB_NAME = /^pid:\s*(\d+)(?:\s+(\S.*))?$/is;
 /** A claim refused again for the same conflicts within this window is a blind retry. */
 const CLAIM_RETRY_WINDOW_MS = 10 * 60_000;
 /**
@@ -431,16 +431,25 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		const peers = rt.readPeers();
 		const ids: string[] = [];
 		const jobs: Job[] = [];
+		/** Processes named that do not run. Most had finished in the seconds since the agent started
+		 *  them: refused for one, the call lost its new task and its other waits, and was sent again. */
+		const finished = new Set<number>();
 		for (const name of (params.waitingFor ?? []).map((w) => w.trim()).filter(Boolean)) {
 			const job = JOB_NAME.exec(name);
 			if (job) {
 				const pid = Number(job[1]);
 				if (jobs.some((j) => j.pid === pid)) continue;
-				if (!jobRuns(pid, null)) return fail(`waitingFor: process ${pid} is not running, so its exit would never wake you: it has finished, or this is not its pid. Read its result now. Nothing was changed.`);
+				if (!jobRuns(pid, null)) {
+					finished.add(pid);
+					continue;
+				}
 				const pidStart = readStartTicks(pid);
-				jobs.push(me.jobs?.find((j) => j.pid === pid) ?? { pid, ...(pidStart ? { pidStart } : {}), since: Date.now() });
+				const note = clip(job[2] ?? "", JOB_NOTE_CAP);
+				jobs.push({ ...(me.jobs?.find((j) => j.pid === pid) ?? { pid, ...(pidStart ? { pidStart } : {}), since: Date.now() }), ...(note ? { note } : {}) });
 				continue;
 			}
+			// A placeholder or a shell expression, sent before the pid was known.
+			if (/^pid:/i.test(name)) return fail(`waitingFor: "${clip(name, 40)}" names no process. Write its number, and what it is if you like: "pid:48211 develop CI". Nothing was changed.`);
 			const target = resolveTarget(name, me, peers);
 			if (!target.ok) return fail(`waitingFor: ${target.reason} Nothing was changed.`);
 			if (!ids.includes(target.peer.id)) ids.push(target.peer.id);
@@ -489,6 +498,11 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 			: names.length > 0 && message
 				? ` · still waiting for ${names.join(", ")}`
 				: "";
+		// Said every time: an agent that ends its run on this wait would never be woken.
+		const ended =
+			finished.size > 0
+				? `\n${finished.size === 1 ? "Process" : "Processes"} ${[...finished].join(", ")} ${finished.size === 1 ? "is" : "are"} not running, so nothing will wake you for ${finished.size === 1 ? "it: it has finished, or this is not its pid. Read its result" : "them: they have finished, or these are not their pids. Read their results"} now.`
+				: "";
 		// A new task wakes no one: whoever waits on this agent hears it is done from a message.
 		// One it ended or answered since needs no hint to do so. The call is given once per wait.
 		const waiters = rt.team(withoutEnded(me, peers, "answered")).filter((p) => p.blockedOn?.includes(me.id));
@@ -503,10 +517,11 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 				: "";
 		// What the wait clause above said, as a fact.
 		const waitsDone = declaring ? (names.length > 0 ? "declared" : waited ? "cleared" : undefined) : names.length > 0 && message ? "kept" : undefined;
-		return ok<StatusDetails>(`${task}${waits}${waitedOn}${cycle ? `\n${cycle.text}` : ""}`, {
+		return ok<StatusDetails>(`${task}${waits}${ended}${waitedOn}${cycle ? `\n${cycle.text}` : ""}`, {
 			task: message ? "set" : "unchanged",
 			...(names.length > 0 ? { waitingFor: names } : {}),
 			...(waitsDone ? { waits: waitsDone } : {}),
+			...(finished.size > 0 ? { finished: [...finished] } : {}),
 			...(waitedOn ? { waiters: waiters.map((p) => p.callsign) } : {}),
 			...(cycle ? { cycle: cycle.cycle } : {}),
 		});
@@ -516,7 +531,7 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 	function messageTarget({ me, params, message }: ActionCall): Target {
 		const paths = pathsOf(params);
 		if (!params.to?.trim() && paths.length === 0) {
-			return { ok: false, reason: `"${params.action}" needs \`to\` (a callsign from the board), or \`paths\` to reach whoever claims or last changed them` };
+			return { ok: false, reason: `"${params.action}" needs \`to\` (an address from the board), or \`paths\` to reach whoever claims or last changed them` };
 		}
 		if (!message) return { ok: false, reason: `"${params.action}" needs a \`message\`` };
 		const peers = rt.readPeers();
@@ -1019,6 +1034,47 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		return rt.team(present).filter((p) => !family.has(p.id));
 	}
 
+	/**
+	 * Let a teammate go first in the lines for `locks` (`behind`): this agent takes the place right
+	 * after it. Teams settle whose turn is next by what the jobs unlock, which a line in order of
+	 * arrival cannot know, and an agent could only step back by leaving the line and joining at its
+	 * end. A place is its time (`QueueEntry.since`), so every telecom version reads the move, and it only
+	 * ever gets later: nobody gets ahead of a waiter this way. Returns the teammate and the lines this
+	 * agent moved back in, or why not.
+	 */
+	function stepBehind(me: Presence, name: string, locks: readonly string[], now: number): { peer: Presence; moved: string[] } | string {
+		if (locks.length === 0) return "`behind` is about the line for an @lock, and `paths` names none. Name the lock too, or leave `behind` out.";
+		if ([me.callsign, me.id].includes(name.trim().replace(/^@/, "").toLowerCase())) return "`behind` names you. Name the teammate in line whom you let go first.";
+		const target = resolveTarget(name, me, rt.readPeers());
+		if (!target.ok) return `behind: ${target.reason}`;
+		const { peer } = target;
+		const mine = locks.filter((l) => me.claims.some((c) => c.expiresAt > now && sameResource(c.pattern, l)));
+		if (mine.length > 0) {
+			return `you hold ${mine.join(", ")}, so you are not in line for ${mine.length === 1 ? "it" : "them"}. To pass ${mine.length === 1 ? "it" : "them"} on to ${peer.callsign}, if it is in line: telecom({ action: "release", paths: ${listCall(mine)}, to: "${peer.callsign}" }).`;
+		}
+		const rivals = lockRivals(me);
+		const placeOf = (lock: string): number | undefined => lineFor(lock, rivals).find((w) => w.peer.id === peer.id)?.since;
+		// Whoever holds the lock is ahead of its whole line already.
+		const missing = locks.filter((l) => placeOf(l) === undefined && !holdsOf(l, rivals, now, rt.awakeSince).some((h) => h.peer.id === peer.id));
+		if (missing.length > 0) {
+			return `${peer.callsign} is not in line for ${missing.join(", ")}, so there is no place behind it. Have it claim first: telecom({ action: "send", to: "${peer.callsign}", message: "claim ${missing.join(", ")}, I let you go first" }).`;
+		}
+		const moved: string[] = [];
+		for (const lock of locks) {
+			const theirs = placeOf(lock);
+			if (theirs === undefined) continue;
+			const place = me.queued?.find((q) => sameResource(q.pattern, lock));
+			if (place && place.since <= theirs) {
+				place.since = theirs + 1;
+				moved.push(lock);
+			} else if (!place && (me.queued?.length ?? 0) < QUEUED_CAP) {
+				// Joining now is behind it anyway, but for two claims in one millisecond.
+				me.queued = [...(me.queued ?? []), { pattern: lock, since: Math.max(now, theirs + 1) }];
+			}
+		}
+		return { peer, moved };
+	}
+
 	/** Put this agent in line for `names` (or keep its place); what it is told about each. */
 	function joinLines(
 		me: Presence,
@@ -1048,7 +1104,7 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 			const ahead = order.slice(0, Math.max(0, order.findIndex((p) => p.id === me.id))).map((p) => p.callsign);
 			// Every time: it is not held. Once per context: that waiting needs no polling, and the way out.
 			const how = rt.firstTime("queue")
-				? ` You get it, and are woken, when it frees, so there is nothing to poll. Leave the line with telecom({ action: "release", paths: ["${name}"] }).`
+				? ` You get it, and are woken, when it frees, so there is nothing to poll. Leave the line with telecom({ action: "release", paths: ["${name}"] }), or let a teammate in it go first: claim again with \`behind\` naming them.`
 				: " You are woken when it is.";
 			return `queued for ${name}${conflicts.has(name) ? `, ${conflicts.get(name)?.text}` : ""}${ahead.length > 0 ? `; ahead of you: ${ahead.join(", ")}` : ""}. Not yours yet.${how}`;
 		});
@@ -1256,6 +1312,12 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		const tie = processTie(params.pid, now);
 		const queue = params.queue !== false;
 		const slots = params.slots !== undefined && params.slots > 1 ? params.slots : undefined;
+		let behind: { peer: Presence; moved: string[] } | undefined;
+		if (params.behind?.trim()) {
+			const step = queue ? stepBehind(me, params.behind, patterns.filter(isResource), now) : "`behind` gives you a place in line, and queue: false asks for none. Leave one of them out.";
+			if (typeof step === "string") return fail(`${step} Nothing was changed.`);
+			behind = step;
+		}
 		// A held path does not cost the free ones: models that got an all-or-nothing refusal tended
 		// to drop the whole claim and edit unclaimed.
 		const paths = patterns.filter((p) => !isResource(p));
@@ -1311,6 +1373,9 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 		if (tie.asked !== undefined && tie.pid === undefined && lines.length > 0) {
 			lines.push(`pid ${tie.asked} is not running, so this is a normal claim: idle claims expire after ${context.ttl} min.`);
 		}
+		// Only where it still waits: stepping behind a waiter that does not respond can get it the lock.
+		const moved = behind?.moved.filter((l) => line?.queued.includes(l)) ?? [];
+		if (behind && moved.length > 0) lines.push(`moved behind ${behind.peer.callsign} in line for ${moved.join(", ")}.`);
 		lines.push(...queuedText);
 		// A claim for several locks that found one held takes the others and waits in line for it.
 		// A job that needs them together then holds locks it cannot use, and whoever needs only
@@ -1335,7 +1400,7 @@ export function registerTool(rt: Runtime, waiting: Waiting): void {
 			...(kept.length > 0 ? { renewed: kept } : {}),
 			...(refused.length > 0 ? { refused, notClaimed: claimRefusals(conflicts, locks, line?.full ?? null, fit, request, shown) } : {}),
 			...(lanes.length > 0 ? { laneOverlaps: lanes.length, overlaps } : {}),
-			...(line && line.queued.length > 0 ? { queued: line.queued } : {}),
+			...(line && line.queued.length > 0 ? { queued: line.queued, ...(behind ? { behind: behind.peer.callsign } : {}) } : {}),
 			...(lost.length > 0 ? { lost } : {}),
 		});
 	}

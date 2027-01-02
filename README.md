@@ -46,8 +46,8 @@ To try it for one session without installing, run `pi -e npm:@justar_96/pi-telec
 When someone else is working in the repo, an agent's prompt comes with a short brief:
 
 ```
-📡 Telecom — you are "bravo". 1 other agent is working in this project right now:
-• alpha [busy] on main  id 3f2a9c1e
+📡 Telecom — your callsign is bravo. 1 other agent is working in this project right now:
+• alpha [busy] on main
     task: refactor the auth module (2m ago)
     claims: src/auth/** — refactor
     recently changed: src/auth/session.ts (1m ago)
@@ -114,6 +114,7 @@ The defaults are fine for most people. If not, set these before you start pi:
 | `PI_TELECOM_GUARD` | `standard` | `strict` also blocks small edits over unread changes and all edits in a peer's claim; `off` blocks nothing |
 | `PI_TELECOM_CLAIM_TTL_MIN` | `120` | minutes without an edit before a claim ends |
 | `PI_TELECOM_MAX_WAKES` | `6` | how often per minute messages may wake an idle agent |
+| `PI_TELECOM_NUMBERS` | off | `1` gives new sessions numeric addresses |
 | `PI_TELECOM_CALLSIGN` | first free | a fixed callsign |
 | `PI_TELECOM_DISABLE` | unset | `1` starts with telecom off |
 

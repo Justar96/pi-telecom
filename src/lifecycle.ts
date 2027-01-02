@@ -216,7 +216,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 		me.jobs = me.jobs.filter((j) => !over.includes(j));
 		if (me.jobs.length === 0) delete me.jobs;
 		rt.publish();
-		releaseExited(me, Date.now(), over.map((j) => j.pid));
+		releaseExited(me, Date.now(), over);
 	}
 
 	function refreshTeam(): void {
@@ -250,8 +250,10 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 		if (gone.size > 0) rt.ledger.dropInboundFrom(gone);
 		if (mustYield(me, peers)) {
 			const old = me.callsign;
+			const briefed = (rt.briefState?.fullAt ?? 0) > 0;
 			yieldCallsign(me, peers);
 			rt.notifyUser(`telecom: callsign ${old} was taken; you are now ${me.callsign}`);
+			if (briefed) tellOwnRename(me, present);
 		}
 		const mates = rt.team(present);
 		const ids = new Map(mates.map((p) => [p.id, { role: p.role, callsign: p.callsign }]));
@@ -305,17 +307,31 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 		if (update.text) rt.inject(MESSAGE_TYPES.brief, update.text, update.details, "passive");
 	}
 
+	/**
+	 * This agent lost its callsign in the middle of a run: its context still has the old one, which
+	 * another agent answers to. `yieldCallsign` made a full brief due; send it now rather than at the
+	 * next prompt, since `tellTeamNews` also stays silent for as long as one is due. Passive, and
+	 * only for an agent that was told the old callsign; an idle one hears it in its next brief.
+	 */
+	function tellOwnRename(me: Presence, present: readonly Presence[]): void {
+		if (me.state !== "busy") return;
+		const brief = rt.nextBrief(me, present);
+		if (brief.text) rt.inject(MESSAGE_TYPES.brief, brief.text, brief.details, "passive");
+	}
+
 	/** Converge on unique callsigns: the younger of two sessions with the same word moves. */
 	function yieldCallsign(me: Presence, peers: readonly Presence[]): void {
 		const taken = new Set(rt.team(peers).map((p) => p.callsign));
-		// A subagent whose parent is live is named after it again; anyone else takes a free word.
-		const parent = parentOf(me, peers);
+		// In number mode lineage still lives in the parent field, independent of the address.
+		const parent = rt.cfg.numbers ? undefined : parentOf(me, peers);
 		// Teammates know a session that has run by its word; one that has not told nobody. The
 		// first name they knew stays, should it move twice.
 		if (me.role !== "child" && me.provisional === false) me.formerly ??= me.callsign;
-		me.callsign = parent ? childCallsign(parent.callsign, taken) : pickCallsign(taken);
+		me.callsign = parent ? childCallsign(parent.callsign, taken) : pickCallsign(taken, undefined, rt.cfg.numbers ? me.id : undefined);
 		if (me.formerly === me.callsign) delete me.formerly;
 		rt.persistCallsign();
+		// A brief sent before convergence may still tell the model to use the other session's address.
+		rt.requestFullBrief();
 		rt.publish();
 	}
 
@@ -346,9 +362,9 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 	}
 
 	/** What the model is told of claims released for a process that exited. */
-	function exitedText(pid: number, patterns: readonly string[]): string {
+	function exitedText(process: string, patterns: readonly string[]): string {
 		const one = patterns.length === 1;
-		return `Process ${pid} exited, so ${clip(patterns.join(", "), EXPIRED_SHOWN)} ${one ? "is" : "are"} released. Claim again if you still need ${one ? "it" : "them"}.`;
+		return `Process ${process} exited, so ${clip(patterns.join(", "), EXPIRED_SHOWN)} ${one ? "is" : "are"} released. Claim again if you still need ${one ? "it" : "them"}.`;
 	}
 
 	/**
@@ -367,7 +383,13 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 	 * finds is one notice, so jobs ending together cost one wake-up. `awaited`: processes this agent
 	 * waits for that exited (`checkJobs`), told here with the claims they kept.
 	 */
-	function releaseExited(me: Presence, now: number, awaited: readonly number[] = []): void {
+	function releaseExited(me: Presence, now: number, awaited: readonly Job[] = []): void {
+		// With what its owner said it is: woken by a bare number, an agent with several watchers
+		// running had to look up which of them ended.
+		const named = (pid: number): string => {
+			const note = awaited.find((j) => j.pid === pid)?.note;
+			return note ? `${pid} (${note})` : String(pid);
+		};
 		// Asked once per process: a process dying between two of its claims' checks had one claim
 		// released now and the rest a heartbeat later, as two notices for one exit.
 		const runs = new Map<string, boolean>();
@@ -400,7 +422,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			const locks = kept.map((c) => c.pattern);
 			const one = locks.length === 1;
 			const text = [
-				freed.length > 0 ? exitedText(pid, freed.map(claimShown)) : "",
+				freed.length > 0 ? exitedText(named(pid), freed.map(claimShown)) : "",
 				locks.length === 0
 					? ""
 					: // How the grace works is said once per context; after that, the two choices in a line.
@@ -410,14 +432,14 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			]
 				.filter(Boolean)
 				.join(" ");
-			const heading = freed.length > 0 ? `${plural(freed.length, "claim")} released` : `process ${pid} exited`;
-			told.push({ heading, text, line: freed.length > 0 ? text : `Process ${pid} exited. ${text}` });
+			const heading = freed.length > 0 ? `${plural(freed.length, "claim")} released` : `process ${named(pid)} exited`;
+			told.push({ heading, text, line: freed.length > 0 ? text : `Process ${named(pid)} exited. ${text}` });
 			fresh = true;
 		}
-		for (const pid of awaited) {
+		for (const { pid } of awaited) {
 			if (gone.some((c) => c.pid === pid)) continue;
 			const text = "You were waiting for it: read its result and carry on.";
-			told.push({ heading: `process ${pid} exited`, text, line: `Process ${pid} exited. ${text}` });
+			told.push({ heading: `process ${named(pid)} exited`, text, line: `Process ${named(pid)} exited. ${text}` });
 			fresh = true;
 		}
 		// Locks kept for a next job that did not come.
@@ -428,7 +450,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 		}
 		for (const [pid, patterns] of over) {
 			rt.releaseClaims(me, me.claims.filter((c) => patterns.includes(c.pattern)), `process ${pid} exited`);
-			const text = exitedText(pid, patterns);
+			const text = exitedText(String(pid), patterns);
 			told.push({ heading: `${plural(patterns.length, "claim")} released`, text, line: text });
 		}
 		const only = told.length === 1 ? told[0] : undefined;
@@ -674,15 +696,15 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			const remembered = rememberedCallsign(ctx, id);
 			const handoff = takeReloadHandoff(id);
 			const parent = lineage.parent ? peers.find((p) => p.id === lineage.parent) : undefined;
-			// A subagent inherits its parent's environment, PI_TELECOM_CALLSIGN included: that name
-			// is the parent's, so a child is named after its parent instead.
-			// A child forked from its parent's context also inherits the parent's remembered callsign,
-			// which the parent holds: then it is named after the parent too, not given a free word.
+			// A subagent inherits its parent's environment, PI_TELECOM_CALLSIGN included: that address
+			// belongs to the parent. A child takes a suffix or its own number.
+			// A fork can inherit the parent's entries too. In number mode only restore its own.
+			const saved = remembered?.own || !rt.cfg.numbers ? remembered?.callsign : undefined;
 			const wanted =
 				lineage.role === "child"
-					? ((remembered && !taken.has(remembered.callsign) ? remembered.callsign : undefined) ??
-						(parent ? childCallsign(parent.callsign, taken) : undefined))
-					: (rt.cfg.callsign ?? remembered?.callsign);
+					? ((saved && !taken.has(saved) ? saved : undefined) ??
+						(parent && !rt.cfg.numbers ? childCallsign(parent.callsign, taken) : undefined))
+					: (rt.cfg.callsign ?? saved);
 			const preferred = handoff?.callsign ?? wanted;
 			// A new session nothing has run in holds its word only for now (`Presence.provisional`).
 			// Every `pi` starts in one and takes the first free word, so after a restart the sessions
@@ -691,7 +713,7 @@ export function registerLifecycle(rt: Runtime, inbound: Inbound, guard: Guard, w
 			// One its human named is in use all the same, and keeps the word it was given.
 			const provisional = lineage.role !== "child" && !hasRun(ctx) && !remembered?.chosen;
 			const takesBack = lineage.role !== "child" && !provisional && preferred !== undefined && reclaimable(preferred, mates);
-			const callsign = takesBack ? preferred : pickCallsign(taken, preferred);
+			const callsign = takesBack ? preferred : pickCallsign(taken, preferred, rt.cfg.numbers ? id : undefined);
 			// Renamed all the same (a session that has run holds the word): teammates' contexts know
 			// this session by the old one. Only a word it held itself: a fork remembers its parent's.
 			const formerly =

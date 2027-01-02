@@ -1,19 +1,19 @@
 /**
  * callsign — a short, speakable, unique handle per agent in a project.
  *
- * Session ids are UUIDs; models and humans address each other far more reliably as "bravo".
- * A session takes the first NATO word no live peer in its project holds. Two sessions that start
- * in the same instant can pick the same word; the younger one notices on its next tick and moves
- * to the next free word, so the set converges without a lock.
+ * A session takes a free NATO word or a number. Two sessions starting together can pick the
+ * same address. The younger one notices on its next refresh and moves to a free address, so
+ * the set converges without a lock.
  *
  * Callsigns are unique across a repository, not just a checkout: agents in sibling worktrees are
- * one team. A subagent is named after its parent (`alpha-1`, `alpha-2`), so a family reads as one
- * at a glance and children never use up the words top-level sessions start with.
+ * one team. In word mode a subagent is named after its parent (`alpha-1`, `alpha-2`). In
+ * number mode a child takes its own number. Both modes publish the same parent link.
  *
  * A session keeps its callsign over a resume, also when a session newer than its last run holds
  * the word: every `pi` starts in a new session, which takes the first free word before the human
  * resumes the one they came for. Such a session holds its word only for now and gives it back.
  */
+import { shortId } from "./util.ts";
 import { sameRepo } from "./project.ts";
 import type { Presence } from "./transport.ts";
 
@@ -25,9 +25,20 @@ export const NATO = [
 
 export const CALLSIGN_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
+const FIRST_NUMBER = 10;
+const TWO_DIGIT_COUNT = 90;
+
 /** The first free callsign, preferring `wanted` (a persisted or configured one) when free. */
-export function pickCallsign(taken: ReadonlySet<string>, wanted?: string): string {
+export function pickCallsign(taken: ReadonlySet<string>, wanted?: string, numberFor?: string): string {
 	if (wanted && !taken.has(wanted)) return wanted;
+	if (numberFor) {
+		// Spread simultaneous starts across two-digit addresses using the random end of the id.
+		// The tail is only a starting point. Never run out or reuse a live address.
+		const seed = Number.parseInt(shortId(numberFor), 36) || 0;
+		let n = FIRST_NUMBER + (seed % TWO_DIGIT_COUNT);
+		while (taken.has(String(n))) n++;
+		return String(n);
+	}
 	for (const word of NATO) if (!taken.has(word)) return word;
 	for (let n = 2; ; n++) {
 		for (const word of NATO) {

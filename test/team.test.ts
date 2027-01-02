@@ -22,7 +22,7 @@ test("agents in one project get callsigns and see each other; other projects sta
 	const b = await session(join(proj)); // same root
 	const c = await session(other);
 	const board = await a.tool({ action: "board" });
-	assert.match(board.text, /You are alpha/);
+	assert.match(board.text, /Your callsign is alpha/);
 	assert.match(board.text, /bravo/);
 	assert.doesNotMatch(board.text, /• alpha .*in .*p-board-other/);
 	assert.match(board.text, /1 more agent in other projects/);
@@ -281,7 +281,7 @@ test("team brief: full once, then only what changed, and nothing when nothing ch
 	const b = await session(proj);
 	await b.prompt("fix the flaky upload test");
 	const brief = await a.prompt("next thing");
-	assert.match(brief?.message?.content ?? "", /you are "alpha"\. 1 other agent is working/);
+	assert.match(brief?.message?.content ?? "", /your callsign is alpha\. 1 other agent is working/);
 	assert.match(brief?.message?.content ?? "", /bravo \[busy\].*\n\s+task: fix the flaky upload test/);
 	assert.equal(await a.prompt("and another"), undefined, "unchanged team → no repeat");
 	await b.edit("f.ts", "x", "y");
@@ -289,7 +289,7 @@ test("team brief: full once, then only what changed, and nothing when nothing ch
 	await b.tool({ action: "claim", paths: ["tests/upload"] });
 	await b.prompt("now the retry logic");
 	const delta = (await a.prompt("again"))?.message?.content ?? "";
-	assert.match(delta, /team update/);
+	assert.match(delta, /team update \(your callsign is alpha\)/);
 	assert.match(delta, /bravo is now on: now the retry logic/);
 	assert.match(delta, /bravo claimed tests\/upload/);
 	assert.doesNotMatch(delta, /recently changed/, "a delta is short");
@@ -407,6 +407,86 @@ test("/telecom: human messages, rename, board", async () => {
 	assert.match((await a.command(""))[0] ?? "", /• ops/);
 });
 
+test("numbered sessions: one address per peer, even with matching id tails, and the chosen number survives resume", async (t) => {
+	const proj = makeProject("p-numbered");
+	withEnv(t, "PI_TELECOM_NUMBERS", "1");
+	const a = await session(proj, { id: "first-abcdef12" });
+	const b = await session(proj, { id: "second-abcdef12", name: "Release desk" });
+	const c = await session(proj);
+	const numbers = [a, b, c].map((s) => recordOf(s)!.callsign);
+	for (const address of numbers) assert.match(address, /^\d+$/);
+	assert.equal(new Set(numbers).size, 3);
+	const [sender, recipient, copy] = numbers;
+	const brief = (await a.prompt("coordinate the release"))?.message?.content ?? "";
+	assert.ok(brief.includes(`your session number is ${sender}.`), brief);
+	for (const peer of [recipient, copy]) assert.ok(brief.includes(`• ${peer} [`), brief);
+	assert.doesNotMatch(brief, /\bid |callsign|alpha|bravo|Release desk/);
+	assert.match((await a.tool({ action: "board" })).text, / id abcdef12/);
+	await a.tool({ action: "send", to: recipient, cc: copy, message: "Review the patch" });
+	await eventually(() => {
+		assert.ok(b.sentOf("telecom-message")[0]?.content.includes(`Message from ${sender} — cc: ${copy}`));
+		assert.deepEqual(c.sentOf("telecom-message")[0]?.options, PASSIVE);
+	});
+	await b.prompt("review the patch");
+	await b.stop();
+	await a.stop(); // The first choice is free again. Keep the number teammates already saw.
+	const resumed = new Session(proj, { id: b.id, ran: true });
+	resumed.entries.push(...b.entries);
+	track(await resumed.start("resume"));
+	assert.equal(recordOf(resumed)?.callsign, recipient);
+	const child = await session(proj, { parentSession: resumed.sessionFile() });
+	assert.match(recordOf(child)?.callsign ?? "", /^\d+$/);
+	assert.equal(recordOf(child)?.parent, resumed.id);
+	assert.notEqual(recordOf(child)?.callsign, recipient);
+});
+
+test("numbered sessions: losing a simultaneous start refreshes a brief that gave the old address", async (t) => {
+	withEnv(t, "PI_TELECOM_NUMBERS", "1");
+	const proj = makeProject("p-number-race");
+	const a = await session(proj);
+	await session(proj);
+	await a.prompt("prepare the review");
+	await a.settle();
+	const previous = recordOf(a)!;
+	const net = openTransport(process.env.PI_TELECOM_DIR as string);
+	const id = "earlier-number-holder";
+	t.after(() => {
+		net.removePresence(id);
+	});
+	net.writePresence({ ...previous, id, startedAt: 1, pid: process.ppid, ticks: processStartTicks(process.ppid) });
+	await eventually(() => assert.equal(recordOf(a)?.formerly, previous.callsign));
+	const current = recordOf(a)!.callsign;
+	assert.match(current, /^\d+$/);
+	assert.notEqual(current, previous.callsign);
+	const brief = (await a.prompt("continue"))?.message?.content ?? "";
+	assert.ok(brief.includes(`your session number is ${current} (formerly ${previous.callsign},`), brief);
+	assert.ok(brief.includes(`• ${previous.callsign} [`), brief);
+});
+
+test("callsign: one lost in the middle of a run is told to the model at once, and team news goes on", async (t) => {
+	const proj = makeProject("p-rename-midrun");
+	const a = await session(proj);
+	const b = await session(proj);
+	await a.prompt("prepare the review");
+	const previous = recordOf(a)!;
+	assert.equal(previous.state, "busy");
+	const net = openTransport(process.env.PI_TELECOM_DIR as string);
+	const id = "earlier-callsign-holder";
+	t.after(() => {
+		net.removePresence(id);
+	});
+	net.writePresence({ ...previous, id, startedAt: 1, pid: process.ppid, ticks: processStartTicks(process.ppid) });
+	await eventually(() => assert.equal(a.sentOf("telecom-brief").length, 1));
+	const told = a.sentOf("telecom-brief")[0]!;
+	assert.match(told.content, /your callsign is charlie \(formerly alpha, which may now belong to another session\)\. 2 other agents/);
+	assert.match(told.content, /• alpha \[/, "who answers to the old callsign now");
+	assert.deepEqual(told.options, PASSIVE, "information never makes a turn");
+	await b.stop();
+	await eventually(() => assert.match(a.sentOf("telecom-brief")[1]?.content ?? "", /team update \(your callsign is charlie\):\n• bravo left/));
+	await a.settle();
+	assert.equal(await a.prompt("continue"), undefined, "the next prompt repeats none of it");
+});
+
 test("callsign is kept across a resume when still free", async () => {
 	const proj = makeProject("p-resume");
 	const first = await session(proj);
@@ -467,7 +547,7 @@ test("callsign: a resumed session whose word a working session holds is renamed,
 	// What teammates read before names it "alpha", which is another agent now.
 	await eventually(async () => assert.match((await working.tool({ action: "board" })).text, /• bravo \(was alpha\) \[/));
 	const brief = await resumed.prompt("carry on with the parser work");
-	assert.match(brief?.message?.content ?? "", /you are "bravo" \(you were "alpha" before; that name may be another agent's now\)\./);
+	assert.match(brief?.message?.content ?? "", /your callsign is bravo \(formerly alpha, which may now belong to another session\)\./);
 	await eventually(async () => assert.match((await working.tool({ action: "log" })).text, /bravo joined \(was alpha\)/));
 	// Over a reload it still says so.
 	await resumed.stop("reload");
@@ -1173,7 +1253,7 @@ test("briefs: a lone parent's subagents cost nothing; peers see them folded into
 	assert.equal(await c1.prompt("part one"), undefined, "neither is one's own parent");
 	const c2 = await session(proj, { parentSession: a.sessionFile() });
 	const siblings = (await c2.prompt("part two"))?.message?.content ?? "";
-	assert.match(siblings, /you are "alpha-2", a subagent of alpha\. 1 other agent is working/);
+	assert.match(siblings, /your callsign is alpha-2 \(subagent of alpha\)\. 1 other agent is working/);
 	assert.match(siblings, /• alpha-1 \(subagent of alpha\) \[busy\]/);
 	const b = await session(proj);
 	const full = (await b.prompt("docs"))?.message?.content ?? "";

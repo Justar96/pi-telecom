@@ -20,7 +20,7 @@ const scratch = realpathSync.native(mkdtempSync(join(tmpdir(), "pi-telecom-e2e-"
 const project = join(scratch, "proj with spaces & café");
 mkdirSync(join(project, ".git"), { recursive: true });
 writeFileSync(join(project, ".git", "HEAD"), "ref: refs/heads/main\n");
-const env = { ...process.env, PI_TELECOM_DIR: join(scratch, "switchboard"), PI_TELECOM_TICK_MS: "100" };
+const env = { ...process.env, PI_TELECOM_NUMBERS: "0", PI_TELECOM_DIR: join(scratch, "switchboard"), PI_TELECOM_TICK_MS: "100" };
 
 let failures = 0;
 let setupFailed = false;
@@ -100,14 +100,14 @@ try {
 	for (const deadline = Date.now() + 10_000; ; ) {
 		const since = a.records.length;
 		await a.command("/telecom");
-		board = await a.waitFor(isNotify(/You are /), 10_000, since).catch(() => null);
+		board = await a.waitFor(isNotify(/Your callsign is /), 10_000, since).catch(() => null);
 		callsignB = board?.message.match(/• (\w+) "agent-b"/)?.[1];
-		if ((callsignB && !board.message.includes(`You are ${callsignB}.`)) || Date.now() > deadline) break;
+		if ((callsignB && !board.message.includes(`Your callsign is ${callsignB}.`)) || Date.now() > deadline) break;
 		await new Promise((resolve) => setTimeout(resolve, 250));
 	}
 	check("the board in process A lists the agent in process B", Boolean(board && /1 other agent live/.test(board.message) && /agent-b/.test(board.message)),
 		board?.message);
-	check("callsigns are distinct", Boolean(callsignB) && !board.message.includes(`You are ${callsignB}.`), board?.message);
+	check("callsigns are distinct", Boolean(callsignB) && !board.message.includes(`Your callsign is ${callsignB}.`), board?.message);
 
 	// 3. a human broadcast from A reaches B as a passive message (no model turn)
 	await a.command("/telecom broadcast heads-up: I'm refactoring the auth module");
@@ -123,7 +123,7 @@ try {
 	await b.command("/telecom name ops");
 	await b.waitFor(isNotify(/you are now ops/), 5_000).catch(() => {});
 	await a.command("/telecom");
-	const board2 = await a.waitFor((r) => isNotify(/You are /)(r) && r !== board && /• ops/.test(r.message), 10_000).catch(() => null);
+	const board2 = await a.waitFor((r) => isNotify(/Your callsign is /)(r) && r !== board && /• ops/.test(r.message), 10_000).catch(() => null);
 	check("a rename is visible to the peer", Boolean(board2), a.notifies().slice(-1)[0]);
 
 	// 5. a real /reload in B: A keeps seeing B, a message sent during the reload is not lost
@@ -137,7 +137,7 @@ try {
 		.catch(() => null);
 	check("a message sent during a real /reload still arrives", Boolean(afterReload));
 	await b.command("/telecom");
-	const boardB = await b.waitFor((r) => isNotify(/You are ops/)(r), 10_000).catch(() => null);
+	const boardB = await b.waitFor((r) => isNotify(/Your callsign is ops/)(r), 10_000).catch(() => null);
 	check("the callsign survives /reload", Boolean(boardB), b.notifies().slice(-1)[0]);
 
 	// 6. B leaves; A's human is told who left, and A's board empties
@@ -182,7 +182,7 @@ try {
 	const backedOff = await s2.waitFor(isStatus(/off \(session open elsewhere\)/), 15_000).catch(() => null);
 	check("the second process of one session backs off", Boolean(backedOff), JSON.stringify(s2.records.filter(isStatus(/./)).map((r) => r.statusText)));
 	await a.command("/telecom");
-	const boardDup = await a.waitFor((r) => isNotify(/You are /)(r) && /1 other agent live/.test(r.message) && /dup-1/.test(r.message), 10_000).catch(() => null);
+	const boardDup = await a.waitFor((r) => isNotify(/Your callsign is /)(r) && /1 other agent live/.test(r.message) && /dup-1/.test(r.message), 10_000).catch(() => null);
 	check("peers see that session exactly once", Boolean(boardDup), a.notifies().slice(-1)[0]);
 
 	// 8a. a new session that names the old one as its parent, in the same process (what `/fork`
@@ -202,8 +202,8 @@ try {
 			.waitFor((r) => isStatus(/telecom/)(r) && renewed.records.filter(isStatus(/telecom/)).indexOf(r) >= statusesBefore, 15_000)
 			.catch(() => null);
 		await renewed.command("/telecom");
-		const own = await renewed.waitFor(isNotify(/You are /), 10_000).catch(() => null);
-		const callsign = own?.message.match(/You are ([\w-]+)\./)?.[1] ?? "";
+		const own = await renewed.waitFor(isNotify(/Your callsign is /), 10_000).catch(() => null);
+		const callsign = own?.message.match(/Your callsign is ([\w-]+)\./)?.[1] ?? "";
 		check(
 			"a session started in the same process with the old one as parent is not its subagent",
 			Boolean(own) && !/-\d+$/.test(callsign) && !/subagent/.test(own.message),
@@ -227,17 +227,23 @@ try {
 		console.log(`- skipped the worktree checks: git is not usable here (${error.message.split("\n")[0]})`);
 	}
 	if (git) {
-		const main = startPi("main-agent", { cwd: repo, env });
+		const main = startPi("main-agent", { cwd: repo, env: { ...env, PI_TELECOM_NUMBERS: "1" } });
 		const wt = startPi("lane-agent", { cwd: lane, env });
 		extra.push(main, wt);
 		await main.waitFor(isStatus(/telecom \w+ · 1 peer/), 30_000).catch(() => null);
 		await main.command("/telecom");
-		const laneBoard = await main.waitFor(isNotify(/You are /), 10_000).catch(() => null);
+		const laneBoard = await main.waitFor(isNotify(/Your session number is /), 10_000).catch(() => null);
 		check(
 			"an agent in a git worktree is on the main checkout's board, with its lane",
 			Boolean(laneBoard && /• \w+ "lane-agent" \[idle(?: \d+[smhd])?\] on lane-b  in worktree /.test(laneBoard.message)),
 			laneBoard?.message ?? main.notifies().slice(-1)[0],
 		);
+		const number = laneBoard?.message.match(/Your session number is (\d+)\./)?.[1];
+		await main.command("/reload");
+		const since = main.records.length;
+		await main.command("/telecom");
+		const after = await main.waitFor(isNotify(/Your session number is /), 10_000, since).catch(() => null);
+		check("the same session number survives a real /reload", Boolean(number && after?.message.includes(`Your session number is ${number}.`)), after?.message);
 		check("agents in other projects are not counted in the repository's team", Boolean(laneBoard && /1 other agent live/.test(laneBoard.message)), laneBoard?.message);
 	}
 
@@ -416,7 +422,7 @@ try {
 	await worker.command("/reload");
 	const onOffset = worker.records.length;
 	await worker.command("/telecom");
-	check("/telecom on reconnects and stays on after a real /reload", Boolean(await worker.waitFor(isNotify(/You are /), 10_000, onOffset).catch(() => null)));
+	check("/telecom on reconnects and stays on after a real /reload", Boolean(await worker.waitFor(isNotify(/Your callsign is /), 10_000, onOffset).catch(() => null)));
 
 	// 10. A resume after a restart. Every `pi` opens a new session first, which takes the first
 	// free callsign; the session its human then resumes takes its own word back from it, where it
@@ -444,10 +450,10 @@ try {
 	extra.push(resumed);
 	await resumed.waitFor(isStatus(/telecom/), 30_000);
 	await resumed.command("/telecom");
-	const resumedBoard = await resumed.waitFor(isNotify(/You are /), 10_000).catch(() => null);
+	const resumedBoard = await resumed.waitFor(isNotify(/Your callsign is /), 10_000).catch(() => null);
 	check(
 		"a resumed session takes its callsign back from a new session nothing has run in",
-		Boolean(tookWord && resumedBoard && /You are alpha\./.test(resumedBoard.message)),
+		Boolean(tookWord && resumedBoard && /Your callsign is alpha\./.test(resumedBoard.message)),
 		resumedBoard?.message ?? resumed.notifies().slice(-1)[0],
 	);
 	const moved = await opened.waitFor(isNotify(/callsign alpha was taken; you are now bravo/), 10_000).catch(() => null);

@@ -15,9 +15,10 @@ export const SCRATCH = realpathSync.native(mkdtempSync(join(tmpdir(), "pi-teleco
 // Every test file runs in its own process: its scratch directory goes with it, so repeated runs
 // do not pile up projects and switchboards in the temp directory.
 process.on("exit", () => rmSync(SCRATCH, { recursive: true, force: true }));
+// The settings of whoever runs the tests (numbers, a fixed callsign, a strict guard) are not the tests'.
+for (const key of Object.keys(process.env)) if (key.startsWith("PI_TELECOM_")) delete process.env[key];
 process.env.PI_TELECOM_DIR = join(SCRATCH, "switchboard");
 process.env.PI_TELECOM_TICK_MS = "20";
-delete process.env.PI_TELECOM_GUARD;
 
 const { default: telecom } = await import("../src/index.ts");
 

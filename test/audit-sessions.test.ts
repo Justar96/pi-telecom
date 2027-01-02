@@ -397,7 +397,8 @@ test("audit: waits for a process are counted apart from teammates, as are direct
 			// The same teammate, with a process: no new set of teammates.
 			...ok(2, "q2", { action: "status", waitingFor: ["pid:48211", "bravo"] }),
 			// A process alone declares no wait on a teammate, and clears none by hand.
-			...ok(3, "q3", { action: "status", waitingFor: ["pid:48211"] }),
+			assistant(3, [call("q3", { action: "status", waitingFor: ["pid:48211 develop CI"] })]),
+			result(3, "q3", "ok", { ok: true, finished: [48211] }),
 			...ok(4, "q4", { action: "status", waitingFor: [] }),
 			...ok(5, "q5", { action: "release", paths: ["@cargo"], to: "bravo" }),
 			...ok(6, "q6", { action: "claim", paths: ["@e2e"], slots: 2 }),
@@ -411,6 +412,7 @@ test("audit: waits for a process are counted apart from teammates, as are direct
 	assert.equal(value(waits, "status calls clearing waits (waitingFor: [])"), "1");
 	assert.equal(value(waits, "status calls waiting for a process (pid:…), refused"), "2, 0");
 	assert.equal(value(waits, "naming teammates too (counted above as well)"), "1");
+	assert.equal(value(waits, "naming one that had finished (refused before 0.13)"), "1");
 	const locks = sections(out).get("locks (claims naming an @lock)");
 	assert.equal(value(locks, "release calls handing a lock over (to), refused"), "1, 0");
 	assert.equal(value(locks, "claim calls with slots, refused"), "1, 0");

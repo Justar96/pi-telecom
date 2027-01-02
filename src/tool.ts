@@ -58,7 +58,7 @@ function stringEnum<T extends readonly string[]>(values: T, options: { descripti
 
 const TOOL_PARAMETERS = Type.Object({
 	action: stringEnum(TOOL_ACTIONS, { description: "What to do." }),
-	to: Type.Optional(Type.String({ description: 'send/ask/reply: callsign, session name or id (as the board shows it). send: several, comma-separated ("alpha, bravo"), each told who else got it. release: who in line gets the @lock next.' })),
+	to: Type.Optional(Type.String({ description: 'send/ask/reply: session address, name or id (as the board shows it). send: several, comma-separated ("42, 17"), each told who else got it. release: who in line gets the @lock next.' })),
 	message: Type.Optional(Type.String({ description: "The text; for status your task in one line; for claim the reason." })),
 	askId: Type.Optional(Type.String({ description: "reply: the ask's handle (optional if only one is waiting)." })),
 	paths: Type.Optional(
@@ -67,10 +67,11 @@ const TOOL_PARAMETERS = Type.Object({
 				"Project-relative paths or globs. claim/release: what to reserve (an absolute path into a worktree claims it there only). send/ask without `to`: reach whoever claims or last changed them. broadcast: what it is about.",
 		}),
 	),
-	cc: Type.Optional(Type.String({ description: 'send/ask: teammates who only need to know, comma-separated ("charlie, delta"); they read it at their next step or run and are never woken by it.' })),
+	cc: Type.Optional(Type.String({ description: 'send/ask: teammates who only need to know, comma-separated ("38, 56"); they read it at their next step or run and are never woken by it.' })),
 	interrupt: Type.Optional(Type.Boolean({ description: "send: false holds it until a busy recipient's current run ends (a request that can wait); an idle one is still woken. Default true." })),
 	timeoutSec: Type.Optional(Type.Number({ description: "ask: seconds until you are told no answer came (default 1800)." })),
 	queue: Type.Optional(Type.Boolean({ description: "claim: false refuses a held @lock instead of waiting in line for it, and takes several @locks all or none (default: wait; you get it, and are woken, when it frees)." })),
+	behind: Type.Optional(Type.String({ description: "claim: a teammate in line for the @lock whom you let go first; you stand right after them." })),
 	slots: Type.Optional(
 		Type.Integer({ minimum: 1, maximum: SLOTS_MAX, description: "claim: how many agents may hold the @lock at once, when all of them say so (default 1: you alone)." }),
 	),
@@ -79,7 +80,7 @@ const TOOL_PARAMETERS = Type.Object({
 	),
 	waitingFor: Type.Optional(
 		Type.Array(Type.String(), {
-			description: "status: callsigns you are blocked on; you are woken when one finishes a run or leaves. \"pid:48211\": a background process of yours (a build, `gh run watch`); you are woken when it exits. Declare once: it lasts until they send a message marked unblocks, or [] clears it.",
+			description: "status: session addresses you are blocked on; you are woken when one finishes a run or leaves. \"pid:48211 develop CI\": a background process of yours (a build, `gh run watch`) and what it is; you are woken when it exits. Declare once: it lasts until they send a message marked unblocks, or [] clears it.",
 		}),
 	),
 	unblocks: Type.Optional(Type.Boolean({ description: "send/reply: true when this is what the recipient waits for; it ends their wait on you at once." })),
@@ -150,10 +151,12 @@ export interface StatusDetails {
 	task: "set" | "unchanged" | "read";
 	/** read: the task peers see, if any. */
 	current?: string;
-	/** Whom this agent waits for now, and which processes (`pid:48211`). */
+	/** Whom this agent waits for now, and which processes (`pid:48211 develop CI`). */
 	waitingFor?: string[];
 	/** What the call did to its waits: declared them, kept them over a new task, or cleared them. */
 	waits?: "declared" | "kept" | "cleared";
+	/** Processes it named that do not run, so are not waited for. */
+	finished?: number[];
 	/** With a new task: the teammates that wait for this agent. */
 	waiters?: string[];
 	/** The wait cycle the declaration closes, from this agent round to it again. */
@@ -231,8 +234,9 @@ export interface ClaimDetails {
 	/** The locks it took, and those it held already (renewed). */
 	taken?: string[];
 	renewed?: string[];
-	/** The locks it waits in line for. */
+	/** The locks it waits in line for, and the teammate it let go first in those lines (`behind`). */
 	queued?: string[];
+	behind?: string;
 	/** Locks another agent took at the same moment, first: this agent is first in line. */
 	lost?: string[];
 	/** Every pattern not taken (a held path as stored, the rest as written), and why each was not
@@ -287,12 +291,12 @@ export const TOOL_SPEC = {
 	name: TOOL_NAME,
 	label: "Telecom",
 	description: [
-		"Coordinate with other pi agents working in parallel (this project by default). Agents have callsigns: alpha, bravo, ….",
-		"board: who works here, on what, their claims and recent changes (scope machine: all projects).",
-		"send: message an agent (to = callsign, or paths = whoever owns them); wakes it if idle; cc = agents who only need to know (never woken). ask: same, expecting an answer, which arrives as a message and wakes you. reply: answer an inbound ask (askId).",
+		"Coordinate pi sessions (this project by default). Session addresses and IDs are for live coordination only. In commits, PRs, code, docs and context files, describe work by task or path. Use project roles for owners or say unknown.",
+		"board: agents, tasks, claims and recent edits (scope machine: all projects).",
+		"send: by address (to) or file owner (paths). Wakes idle recipients, never cc. ask: one recipient. The answer arrives by message and wakes you. reply: answer an inbound ask (askId).",
 		"broadcast: tell the whole project (never wakes idle agents); with paths, agents working elsewhere get it at their next prompt. status: set the task peers see (message), and whom you wait for (waitingFor).",
 		'claim: reserve paths/globs so peers stay out (message = why); "@name" (e.g. "@cargo") is a lock on a shared non-file resource. release: give them back (all if paths omitted; to = who in line gets the lock).',
-		"log: what the team did earlier — broadcasts, tasks, claims, joins (paths: only entries about them).",
+		"log: past broadcasts, tasks, claims and joins (filter by paths).",
 	].join("\n"),
 	promptSnippet: "Coordinate with parallel pi agents: team board, message/ask/reply, broadcast, claim paths",
 	promptGuidelines: [
@@ -621,6 +625,8 @@ function statusRows(details: Record<string, unknown>, paint: Paint): Row[] | nul
 					? "no longer waiting for anyone"
 					: "";
 	const rows: Row[] = [{ text: `${theme.fg("success", "✓")} ${paint.say(head)}${waits ? paintCallsigns(theme, ` · ${waits}`, status.waitingFor ?? [], (t) => theme.fg("warning", t)) : ""}` }];
+	const finished = status.finished ?? [];
+	if (finished.length > 0) rows.push(warned(theme, muted(`${finished.length === 1 ? "process" : "processes"} ${finished.join(", ")} ${finished.length === 1 ? "is" : "are"} not running.`)));
 	const waiters = status.waiters ?? [];
 	if (waiters.length > 0) rows.push(warned(theme, muted(`${waiters.join(", ")} ${waiters.length === 1 ? "waits" : "wait"} for you.`)));
 	if (status.cycle?.length) rows.push(warned(theme, muted(`This closes a wait cycle: ${status.cycle.join(" → ")}.`)));
@@ -644,7 +650,7 @@ function claimRows(details: Record<string, unknown>, paint: Paint): Row[] | null
 	if (lost.length > 0) {
 		rows.push(warned(theme, muted(`${lost.join(", ")}: another agent took ${lost.length === 1 ? "it" : "them"} at the same moment, first. You are first in line, and woken when it frees.`)));
 	}
-	for (const name of claim.queued ?? []) rows.push({ text: `${theme.fg("accent", "◌")} ${paint.say(`queued for ${name}`)}` });
+	for (const name of claim.queued ?? []) rows.push({ text: `${theme.fg("accent", "◌")} ${paint.say(`queued for ${name}${claim.behind ? `, behind ${claim.behind}` : ""}`)}` });
 	rows.push(...refusalRows(claim.notClaimed ?? [], paint));
 	return rows;
 }

@@ -22,6 +22,11 @@ test("host: omp is told apart from pi by what its API has", () => {
 	assert.equal(hostOf({ on: () => {} } as never), "pi");
 });
 
+test("host: even a run without a brief gets the address guidance from the tool", () => {
+	assert.match(TOOL_SPEC.description, /Session addresses and IDs are for live coordination only/);
+	assert.match(TOOL_SPEC.description, /commits, PRs, code, docs and context files.*project roles for owners/);
+});
+
 test("host: on omp a run that skips before_agent_start is busy, and agent_end settles it", async () => {
 	const proj = makeProject("p-host-omp");
 	const a = await session(proj, { omp: true });

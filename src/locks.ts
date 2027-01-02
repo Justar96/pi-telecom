@@ -166,9 +166,9 @@ export function callsignsOf(ids: readonly string[], records: readonly Presence[]
 	return ids.map((id) => (id === viewerId ? "you" : (records.find((r) => r.id === id)?.callsign ?? shortId(id))));
 }
 
-/** The background processes `agent` waits for, as `waitingFor` names them: `pid:48211`. */
+/** The background processes `agent` waits for, as `waitingFor` takes them: `pid:48211 develop CI`. */
 export function jobNames(agent: Presence): string[] {
-	return (agent.jobs ?? []).map((j) => `pid:${j.pid}`);
+	return (agent.jobs ?? []).map((j) => `pid:${j.pid}${j.note ? ` ${j.note}` : ""}`);
 }
 
 /**

@@ -99,6 +99,8 @@ export const CLAIMS_CAP = 128;
 const CLAIMS_READ = CLAIMS_CAP + QUEUED_CAP;
 /** Most background processes one agent may wait for at once (`jobs`). */
 export const JOBS_CAP = 8;
+/** What a process is, as its owner names it (`Job.note`), in characters. */
+export const JOB_NOTE_CAP = 60;
 /** Most sessions that may share one lock (`Claim.slots`); 2 is the least that shares at all. */
 export const SLOTS_MAX = 16;
 /** Recipients one message may go to at once (`to: "alpha, bravo"`); more is a broadcast. */
@@ -149,6 +151,8 @@ export interface Job {
 	/** Its start ticks (`Claim.pidStart`). */
 	pidStart?: number;
 	since: number;
+	/** What it is, in its owner's words (`"pid:48211 develop CI"`). Optional: older peers ignore it. */
+	note?: string;
 }
 
 /** A lock its last holder passed to one session in line (`release` with `to`). */
@@ -617,7 +621,8 @@ function parseJobs(value: unknown, now: number): Job[] {
 	for (const raw of value.slice(0, JOBS_CAP)) {
 		const j = raw as Partial<Job> | null;
 		if (!j || !Number.isSafeInteger(j.pid) || (j.pid as number) <= 0 || !past(j.since, now)) continue;
-		out.push({ pid: j.pid as number, since: j.since, ...(Number.isSafeInteger(j.pidStart) && (j.pidStart as number) > 0 ? { pidStart: j.pidStart as number } : {}) });
+		const note = line(j.note, JOB_NOTE_CAP);
+		out.push({ pid: j.pid as number, since: j.since, ...(Number.isSafeInteger(j.pidStart) && (j.pidStart as number) > 0 ? { pidStart: j.pidStart as number } : {}), ...(note ? { note } : {}) });
 	}
 	return out;
 }

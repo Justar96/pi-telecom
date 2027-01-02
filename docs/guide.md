@@ -21,18 +21,34 @@ as a wake-up just after the run ends, not inside it. omp draws the tool's calls 
 
 ## Teams of three or more
 
-Pick one agent as the lead and have it write the plan: who does what, in which paths. Give each
-teammate its part (`/telecom run` or the lead's `send`), ideally in its own worktree. After that,
-teammates talk to each other directly and report back to the lead; telecom handles claims, shared
-locks, waits and change notices.
+Pick one agent as the lead and have it plan the work by task and path. Use `send` to assign each
+part. For example, if two agents are reviewing the same migration, check their claims on the board.
+Send the rollback question to the agent working on `rollback.sql` and copy the schema reviewer
+with `cc` if they only need the update.
+
+To use numbers, start each new session with `PI_TELECOM_NUMBERS=1 pi`. A session might see
+“your session number is 42” and two teammates, `17` and `38`. Send to those addresses as strings.
+
+```ts
+telecom({ action: "send", to: "17", cc: "38", message: "Check rollback before release" })
+```
+
+Only the recipient wakes if idle. The same addresses work in `waitingFor` and lock handoffs.
+Numbers and words can share a team. A fixed `PI_TELECOM_CALLSIGN` or a saved address takes
+precedence when available. A resumed session keeps its address under the usual collision rules.
+
+Telecom asks agents to keep session addresses and IDs out of commits, PRs, code, docs and
+context files. A handoff like “Add a timeout test in `upload.test.ts`” still makes sense after
+everyone disconnects. If ownership matters, use a known project role or mark it unknown.
+Telecom doesn't filter files or commands.
 
 ## What the model receives
 
 At the start of a prompt, when other agents are live, it gets a team brief:
 
 ```
-📡 Telecom — you are "bravo". 1 other agent is working in this project right now:
-• alpha [busy] on main  id 3f2a9c1e
+📡 Telecom — your callsign is bravo. 1 other agent is working in this project right now:
+• alpha [busy] on main
     task: refactor the auth module (2m ago)
     claims: src/auth/** — refactor
     recently changed: src/auth/session.ts (1m ago)
@@ -42,7 +58,7 @@ Stay out of their claimed paths, re-read files they changed before editing, and 
 Later briefs list only what changed, and nothing at all when nothing did:
 
 ```
-📡 Telecom — team update (you are "bravo"):
+📡 Telecom — team update (your callsign is bravo):
 • alpha is now on: write the session migration
 • alpha released src/auth/**
 ```
@@ -69,7 +85,7 @@ telecom({ action: "ask", to: "alpha", message: "…" }).
 
 ### Presence
 
-Each session takes the first free callsign in the repository (`alpha`, `bravo`, …), keeps it
+By default each session takes the first free callsign in the repository (`alpha`, `bravo`, …), keeps it
 across a resume, and can change it with `/telecom name ops`. A new session nothing has run in
 holds its callsign only for now: when a resumed session comes back for that word, it gets it,
 and the new session moves to the next free one. A resumed session that finds its word held by a
@@ -95,14 +111,15 @@ this off.
 
 ### Team briefs
 
-The first brief describes every peer; later ones list only changes: joins, departures, callsign
+A brief gives each peer one address. The full board also shows session names and short IDs
+to resolve ambiguity across projects. Later briefs list only changes: joins, departures, callsign
 and task changes, claims and releases, and a move into a worktree or branch not reported before
 (an agent editing two checkouts by turns is one move). File edits are
 left to change notices, and `@name` locks changing hands to the lock's line (a `claim` names the
 holder); a teammate queuing for a lock this agent holds is news. A full brief is sent again only after a compaction or a callsign change.
 An agent put to work by a peer's message, with no task yet, is reminded to set one.
 
-A teammate joining or leaving mid-run is told as a short update during the run; an idle agent
+A teammate joining or leaving mid-run is told as a short update during the run, and so is a callsign this agent had to give up; an idle agent
 hears it in its next brief, and is not woken for it. The human sees `telecom: bravo left;
 foxtrot joined`. A peer counts as gone when its process exits, when it leaves on purpose (`/telecom off`,
 `/new`), or after its record is missing from two refreshes in a row; one missing read is not a
@@ -244,6 +261,15 @@ telecom({ action: "release", paths: ["@cargo"], to: "golf" })
 golf takes it at once and is woken. A teammate that isn't in line is refused: it would hold a lock it
 doesn't know of. If golf doesn't take it within 45 s, the line goes on.
 
+An agent in line can let a teammate go first, when that job matters more:
+
+```
+telecom({ action: "claim", paths: ["@cargo"], behind: "golf" })
+```
+
+It then stands right after golf, and everyone else keeps their order. An agent can only move itself, and
+only back. A teammate that isn't in line is refused.
+
 A lock can have room for several agents, such as two builds side by side:
 
 ```
@@ -277,12 +303,14 @@ that follows the job.
 An agent can also wait for a background process of its own, such as a build or a CI run:
 
 ```
-telecom({ action: "status", message: "waiting for CI on #41", waitingFor: ["pid:48211"] })
+telecom({ action: "status", message: "waiting for CI on #41", waitingFor: ["pid:48211 CI on #41"] })
 ```
 
-It ends its run instead of polling, and is woken when the process exits. Meanwhile its claims don't
-lapse, and teammates waiting for it aren't told it has finished. For CI, run `gh run watch` in the
-background and wait for its pid. A pid that isn't running is refused.
+The words after the number are optional; they say what the process is, on the board and when it exits.
+The agent ends its run instead of polling, and is woken when the process exits. Meanwhile its claims
+don't lapse, and teammates waiting for it aren't told it has finished. For CI, run `gh run watch` in the
+background and wait for its pid. A process that has already finished isn't waited for: the task and the other
+waits are kept, and the result names it, so the agent reads its output at once.
 
 charlie's own `status` result, its board and its full brief say who waits on it. A lock handed
 over ends the taker's wait on its previous holder. A `status` without `waitingFor` keeps the
@@ -329,8 +357,9 @@ pi-subagents' foreground subagents (inside the parent's process, found through t
 and background subagents (in a runner process, found through `PI_SUBAGENT_*`) are both
 recognized. Processes they start, such as a test suite or another `pi`, are not subagents.
 
-- Subagents are named after their parent (`alpha-1`, `alpha-2`, …), ignoring an inherited
-  `PI_TELECOM_CALLSIGN`, and the board shows them as `(subagent of alpha)`.
+- Subagents ignore an inherited `PI_TELECOM_CALLSIGN`. By default they take a suffix
+  (`alpha-1`, `alpha-2`, …). With `PI_TELECOM_NUMBERS=1` each gets its own number.
+  The board shows the parent in either case.
 - They make no join or leave notices. Other agents see them inside their parent's entry, with
   their claims. A parent and its subagents get no briefs about each other; siblings see each other.
 - A parent and its subagents don't hold each other back with claims; siblings do.
@@ -364,15 +393,15 @@ or to `subagentOnlyExtensions` in one agent's definition. Each pays the tool's f
 | `ask` | `to` or `paths`, `message`, `cc?`, `timeoutSec?` | Asks one agent and returns at once; the answer arrives as a message that starts a turn. `cc` copies the question to agents who only need to know of it. With none within `timeoutSec` (default 1800 s, at most 3600 s), the asker is told. |
 | `reply` | `message`, `askId?`, `to?`, `unblocks?` | Answers an ask; `askId` is optional when only one is waiting, or when `to` names its asker. With `to` and no ask of theirs open, or with the handle of the agent's own ask, it goes as a message. |
 | `broadcast` | `message`, `paths?`, `scope?` | Messages every agent in the repository. Never starts a turn. |
-| `status` | `message`, `waitingFor?` | Sets the task peers see (up to 400 characters) and whom this agent waits for: teammates, or its own processes (`pid:48211`). |
-| `claim` | `paths`, `message?`, `queue?`, `pid?`, `slots?` | Claims paths or globs, or takes `@name` locks; a held lock is waited for in line (`queue: false` refuses instead), `pid` holds the claims while that process runs, `slots` shares a lock. |
+| `status` | `message`, `waitingFor?` | Sets the task peers see (up to 400 characters) and whom this agent waits for: teammates, or its own processes (`pid:48211 develop CI`). |
+| `claim` | `paths`, `message?`, `queue?`, `behind?`, `pid?`, `slots?` | Claims paths or globs, or takes `@name` locks; a held lock is waited for in line (`queue: false` refuses instead, `behind` lets a teammate in line go first), `pid` holds the claims while that process runs, `slots` shares a lock. |
 | `release` | `paths?`, `to?` | Releases those claims (or all) and leaves a lock's line; `to` passes a lock to a teammate in line. Releasing nothing is fine. |
 | `log` | `paths?` | The team's recent history (see [Team log](#team-log)). |
 
 A `status` or `claim` result says what happened. How a claim, a lock, a line or a wait works is
 explained the first time it comes up in a context, and again after a compaction.
 
-`to` is a callsign, session name or id, as the board shows it. A `send` may name several,
+`to` is a callsign, number, session name or id, as the board shows it. A `send` may name several,
 comma-separated: each recipient sees who else got it, so a decision two or three teammates must
 share stays one thread. Teammates who only need to know go in `cc` instead (`cc: "alpha"`, or
 `cc` alone for a note nobody has to act on): each reads the message marked `cc: you` at its next
@@ -454,6 +483,7 @@ Environment variables, read when a session starts or reconnects:
 | variable | default | |
 |---|---|---|
 | `PI_TELECOM_GUARD` | `standard` | `strict`, `standard` or `off` (see [the edit guard](#the-edit-guard)) |
+| `PI_TELECOM_NUMBERS` | off | `1` gives new sessions numeric addresses |
 | `PI_TELECOM_CALLSIGN` | first free | a fixed callsign for this session |
 | `PI_TELECOM_ASK_TIMEOUT_MS` | `1800000` | how long an `ask` stays open before the asker is told no answer came (at most 1 h) |
 | `PI_TELECOM_MAX_WAKES` | `6` | wake-ups per minute (messages, answers, locks handed on, finished jobs); `0` turns them off (asks and `/telecom run` still wake) |

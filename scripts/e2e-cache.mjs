@@ -110,7 +110,7 @@ async function scenario({ withTelecom, run: n }) {
 	const dir = project(name);
 	const log = join(scratch, `${name}.jsonl`);
 	// A switchboard per run: nothing a previous run left behind reaches this one.
-	const env = { ...process.env, PI_TELECOM_DIR: join(scratch, `sb-${n}`), PI_TELECOM_TICK_MS: "100", CACHE_PROBE_LOG: log };
+	const env = { ...process.env, PI_TELECOM_NUMBERS: "0", PI_TELECOM_DIR: join(scratch, `sb-${n}`), PI_TELECOM_TICK_MS: "100", CACHE_PROBE_LOG: log };
 	const common = ["--model", model, "--thinking", "off", "--tools", "read,edit,write,telecom", ...extra.flatMap((p) => ["-e", p])];
 	// Without telecom, B loads only the probe (the -e entry the driver adds is replaced).
 	const bArgs = ["-e", probe, ...common];
