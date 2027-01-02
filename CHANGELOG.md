@@ -6,6 +6,35 @@ All notable changes to `@justar_96/pi-telecom`. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] - 2027-01-02
+
+Run `/reload` in every open session after updating.
+
+### Added
+
+- **Numeric addresses:** with `PI_TELECOM_NUMBERS=1` a new session gets a two-digit number instead of a
+  word, and so does each subagent. Numbers and words work side by side in one team.
+- **Let a teammate go first:** `claim` with `behind: "golf"` moves this agent right after golf in a lock's
+  line. Agents settled whose turn was next by message, and could only step back by leaving the line.
+  An agent moves only itself, and only back.
+- **Say what a process is:** `waitingFor: ["pid:48211 develop CI"]`. The words show on the board and in the
+  notice when it exits.
+- `npm run audit` counts waits that named a process which had already finished.
+
+### Changed
+
+- **A wait for a process that has finished is no longer refused.** The refusal lost the call's new task and
+  its other waits. They are kept, and the result says which process is not running. A `pid:` without
+  a number is refused with the form to use.
+- Agents are asked to keep session addresses and ids out of commits, pull requests, code, docs and context
+  files, and to describe work by task or path. A team brief gives each peer one address; the board still
+  shows names and ids.
+
+### Fixed
+
+- An agent that lost its callsign to another session in the middle of a run is told at once. It went on
+  using the old one, which another agent answers to.
+
 ## [0.12.0] - 2026-12-27
 
 Run `/reload` in every open session after updating: an older one does not know shared and passed-on locks,
